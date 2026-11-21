@@ -139,4 +139,11 @@ bool YinStream::push(double sample, PitchEstimate& out) {
     return true;
 }
 
+double YinStream::lastHopRms() const {
+    const size_t n = buf_.size(), h = std::min(n, static_cast<size_t>(hop_));
+    double sum = 0.0;
+    for (size_t i = n - h; i < n; ++i) sum += buf_[i] * buf_[i];
+    return std::sqrt(sum / hop_);
+}
+
 }  // namespace dsfp

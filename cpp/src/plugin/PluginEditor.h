@@ -47,9 +47,11 @@ private:
     juce::TooltipWindow tooltips_{this, 600};
 
     Choice mode_, tonic_, scale_;
-    std::array<Knob, 8> knobs_;
+    std::array<Knob, 9> knobs_;
 
-    juce::String detectedText_ = "–", detectedSub_ = "no pitch", targetText_ = "–", shiftText_;
+    // U+2013 en dash; juce::String(const char*) would read the UTF-8 bytes as Latin-1.
+    const juce::String dash_ = juce::String::fromUTF8("\xe2\x80\x93");
+    juce::String detectedText_ = dash_, detectedSub_ = "no pitch", targetText_ = dash_, shiftText_;
     bool inKeyColour_ = true;
     juce::Rectangle<int> readoutArea_;
 

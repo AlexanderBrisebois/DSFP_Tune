@@ -13,6 +13,8 @@ const juce::Colour kMuted(0xff9aa3b0);
 const juce::Colour kAccent(0xff2dd4bf);
 const juce::Colour kOffKey(0xfff5a524);
 
+constexpr int kHeaderH = 100;  // title + readout (the readout needs 3 lines: caption, note, Hz/shift)
+
 const char* const kNoteNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 
 juce::String noteName(int midi) {
@@ -104,8 +106,6 @@ void DSFPTuneLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height,
 
 // ---------------------------------------------------------------------------------------------
 DSFPTuneEditor::DSFPTuneEditor(DSFPTuneProcessor& p) : AudioProcessorEditor(&p), processor_(p) {
-    setLookAndFeel(&lnf_);
-
     setupChoice(mode_, "mode", "Snap to");
     setupChoice(tonic_, "tonic", "Key");
     setupChoice(scale_, "scale", "Scale");
@@ -123,8 +123,13 @@ DSFPTuneEditor::DSFPTuneEditor(DSFPTuneProcessor& p) : AudioProcessorEditor(&p),
               "The pitch is averaged over this long to choose the note, so vibrato doesn't flip notes.");
     setupKnob(knobs_[6], "noteJump", "Note jump", "A jump bigger than this switches to the new note right away.");
     setupKnob(knobs_[7], "hold", "Hold", "Keeps correcting through short gaps in pitch detection inside a note.");
+    setupKnob(knobs_[8], "pitchHold", "Pitch hold",
+              "When pitch detection drops out inside a note (breathy or noisy singing), keep the last pitch for up "
+              "to this long while the note is still sounding, and ignore brief octave jumps. 0 = off.");
 
-    setSize(760, 470);
+    // Set after the children exist: a slider copies its value-box colours when the look-and-feel changes.
+    setLookAndFeel(&lnf_);
+    setSize(760, 484);
     setResizable(false, false);
     startTimerHz(30);
     timerCallback();
@@ -174,18 +179,19 @@ void DSFPTuneEditor::timerCallback() {
     const double target = static_cast<double>(processor_.displayTargetMidi.load());
     const double corr = static_cast<double>(processor_.displayCorrection.load());
 
-    juce::String det = "–", sub = "no pitch", tgt = "–", shift;
+    juce::String det = dash_, sub = "no pitch", tgt = dash_, shift;
     bool inKey = true;
     if (voiced && std::isfinite(f0) && f0 > 0.0) {
         const double midi = 69.0 + 12.0 * std::log2(f0 / 440.0);
         const int nearest = static_cast<int>(std::lround(midi));
         det = noteName(nearest) + "  " + centsText(100.0 * (midi - nearest));
         sub = juce::String(f0, 1) + " Hz";
+        // Like the dashboard: is the nearest note in the key? (Always, in "Nearest note" mode.)
+        inKey = processor_.allowedPitchClasses()[static_cast<size_t>(((nearest % 12) + 12) % 12)];
         if (std::isfinite(target)) {
             const int t = static_cast<int>(std::lround(target));
             tgt = noteName(t);
             shift = "shift " + centsText(100.0 * corr);
-            inKey = std::abs(100.0 * (midi - nearest)) <= 10.0;
         } else {
             shift = "not correcting";
         }
@@ -196,7 +202,7 @@ void DSFPTuneEditor::timerCallback() {
         targetText_ = tgt;
         shiftText_ = shift;
         inKeyColour_ = inKey;
-        repaint(readoutArea_);
+        repaint(readoutArea_.expanded(2));
     }
 }
 
@@ -204,7 +210,7 @@ void DSFPTuneEditor::paint(juce::Graphics& g) {
     g.fillAll(kBg);
 
     // Header.
-    auto header = getLocalBounds().removeFromTop(86).reduced(20, 14);
+    auto header = getLocalBounds().removeFromTop(kHeaderH).reduced(20, 12);
     const auto mark = header.removeFromLeft(40).withSizeKeepingCentre(36, 36).toFloat();
     g.setColour(kPanel2);
     g.fillRoundedRectangle(mark, 9.0f);
@@ -260,17 +266,17 @@ void DSFPTuneEditor::paint(juce::Graphics& g) {
         g.setColour(kBorder);
         g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 12.0f, 1.0f);
     };
-    auto body = getLocalBounds().withTrimmedTop(86).reduced(20, 0).withTrimmedBottom(20);
+    auto body = getLocalBounds().withTrimmedTop(kHeaderH).reduced(20, 0).withTrimmedBottom(20);
     panel(body.removeFromTop(78));
     body.removeFromTop(14);
     panel(body);
 }
 
 void DSFPTuneEditor::resized() {
-    auto header = getLocalBounds().removeFromTop(86).reduced(20, 14);
+    auto header = getLocalBounds().removeFromTop(kHeaderH).reduced(20, 12);
     readoutArea_ = header.removeFromRight(330);
 
-    auto body = getLocalBounds().withTrimmedTop(86).reduced(20, 0).withTrimmedBottom(20);
+    auto body = getLocalBounds().withTrimmedTop(kHeaderH).reduced(20, 0).withTrimmedBottom(20);
     auto choices = body.removeFromTop(78).reduced(16, 12);
     const int gap = 14;
     const int w = (choices.getWidth() - 2 * gap) / 3;
@@ -283,14 +289,19 @@ void DSFPTuneEditor::resized() {
     }
 
     body.removeFromTop(14);
+    // Row 1: how the correction sounds (4 knobs, centred). Row 2: note detection (5 knobs).
     auto knobs = body.reduced(12, 10);
-    const int rowH = knobs.getHeight() / 2;
+    const int rowGap = 12;
+    const int rowH = (knobs.getHeight() - rowGap) / 2;
+    const int kw = knobs.getWidth() / 5;
+    const int rowStart[2] = {0, 4}, rowCount[2] = {4, 5};
     for (int row = 0; row < 2; ++row) {
         auto r = knobs.removeFromTop(rowH);
-        const int kw = r.getWidth() / 4;
-        for (int i = 0; i < 4; ++i) {
+        knobs.removeFromTop(rowGap);
+        r = r.withSizeKeepingCentre(kw * rowCount[row], r.getHeight());
+        for (int i = 0; i < rowCount[row]; ++i) {
             auto cell = r.removeFromLeft(kw).reduced(6, 2);
-            auto& k = knobs_[static_cast<size_t>(row * 4 + i)];
+            auto& k = knobs_[static_cast<size_t>(rowStart[row] + i)];
             k.label.setBounds(cell.removeFromTop(18));
             k.slider.setBounds(cell);
         }

@@ -10,6 +10,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(DSFP_BUILD_PLUGIN "Build the AU / VST3 / Standalone plugin (needs JUCE)" ON)
+option(DSFP_INSTALL_PLUGIN "Copy the built AU / VST3 into ~/Library/Audio/Plug-Ins" ON)
 
 # ---------------------------------------------------------------------------
 # Core DSP: plain C++17, no dependencies. Port of the Python package (see README).
@@ -18,6 +19,7 @@ add_library(dsfp_dsp STATIC
     src/dsp/Fft.cpp
     src/dsp/Yin.cpp
     src/dsp/FrequencyShifter.cpp
+    src/dsp/PitchHold.cpp
     src/dsp/PitchCorrector.cpp)
 target_include_directories(dsfp_dsp PUBLIC src)
 set_target_properties(dsfp_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -61,7 +63,7 @@ juce_add_plugin(DSFPTune
     VST3_CATEGORIES Fx Pitch
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "DSFP Tune uses the microphone to pitch-correct your voice."
-    COPY_PLUGIN_AFTER_BUILD TRUE)
+    COPY_PLUGIN_AFTER_BUILD ${DSFP_INSTALL_PLUGIN})
 
 target_sources(DSFPTune PRIVATE
     src/plugin/PluginProcessor.cpp

@@ -62,6 +62,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DSFPTuneProcessor::createLay
     layout.add(floatParam("noteWindow", "Note window", 0.0f, 400.0f, 1.0f, 120.0f, "ms"));
     layout.add(floatParam("noteJump", "Note jump", 25.0f, 200.0f, 1.0f, 75.0f, "ct"));
     layout.add(floatParam("hold", "Hold", 0.0f, 300.0f, 1.0f, 60.0f, "ms"));
+    layout.add(floatParam("pitchHold", "Pitch hold", 0.0f, 1000.0f, 10.0f, 300.0f, "ms"));
     layout.add(floatParam("maxCorrection", "Max correction", 50.0f, 1200.0f, 10.0f, 200.0f, "ct"));
     return layout;
 }
@@ -81,6 +82,7 @@ DSFPTuneProcessor::DSFPTuneProcessor()
     noteWindow_ = apvts_.getRawParameterValue("noteWindow");
     noteJump_ = apvts_.getRawParameterValue("noteJump");
     hold_ = apvts_.getRawParameterValue("hold");
+    pitchHold_ = apvts_.getRawParameterValue("pitchHold");
     maxCorrection_ = apvts_.getRawParameterValue("maxCorrection");
     displayTargetMidi.store(std::numeric_limits<float>::quiet_NaN());
 }
@@ -94,18 +96,18 @@ dsfp::CorrectorParams DSFPTuneProcessor::currentParams() const {
     p.noteWindowMs = static_cast<double>(noteWindow_->load());
     p.noteJump = static_cast<double>(noteJump_->load()) / 100.0;
     p.holdMs = static_cast<double>(hold_->load());
+    p.pitchHoldMs = static_cast<double>(pitchHold_->load());
     p.maxCorrection = static_cast<double>(maxCorrection_->load()) / 100.0;
-
-    const int mode = static_cast<int>(std::lround(mode_->load()));
-    if (mode == 0) {
-        p.allowed = dsfp::chromaticPitchClasses();
-    } else {
-        const auto& choices = scaleChoices();
-        const int choice = std::clamp(static_cast<int>(std::lround(scale_->load())), 0, static_cast<int>(choices.size()) - 1);
-        const int tonic = std::clamp(static_cast<int>(std::lround(tonic_->load())), 0, 11);
-        p.allowed = dsfp::keyPitchClasses(tonic, choices[static_cast<size_t>(choice)]);
-    }
+    p.allowed = allowedPitchClasses();
     return p;
+}
+
+std::array<bool, 12> DSFPTuneProcessor::allowedPitchClasses() const {
+    if (static_cast<int>(std::lround(mode_->load())) == 0) return dsfp::chromaticPitchClasses();
+    const auto& choices = scaleChoices();
+    const int choice = std::clamp(static_cast<int>(std::lround(scale_->load())), 0, static_cast<int>(choices.size()) - 1);
+    const int tonic = std::clamp(static_cast<int>(std::lround(tonic_->load())), 0, 11);
+    return dsfp::keyPitchClasses(tonic, choices[static_cast<size_t>(choice)]);
 }
 
 void DSFPTuneProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {

@@ -51,6 +51,8 @@ public:
 
     const Yin& yin() const { return yin_; }
     int hop() const { return hop_; }
+    // RMS of the newest hop in the analysis buffer (dsfp_tune/analysis/pitch_hold.py HeldPitchStream).
+    double lastHopRms() const;
 
 private:
     Yin yin_;

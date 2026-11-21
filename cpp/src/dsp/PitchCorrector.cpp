@@ -87,6 +87,7 @@ PitchCorrector::PitchCorrector(double sampleRate, int nFft, int overlap, int hop
     : sampleRate_(sampleRate),
       hop_(hop),
       yin_(sampleRate, hop, fMin, std::min(fMax, sampleRate / 4.0), threshold),
+      pitchHold_(sampleRate, hop),
       shifter_(nFft, overlap),
       dt_(hop / sampleRate) {
     if (shifter_.hop() % hop_ != 0)
@@ -107,6 +108,7 @@ void PitchCorrector::setParams(const CorrectorParams& p) {
     alphaAttack_ = params_.retuneMs == 0.0 ? 1.0 : 1.0 - std::exp(-dt_ * 1000.0 / params_.retuneMs);
     alphaRelease_ = params_.releaseMs == 0.0 ? 1.0 : 1.0 - std::exp(-dt_ * 1000.0 / params_.releaseMs);
     holdFrames_ = static_cast<int>(std::nearbyint(std::max(0.0, p.holdMs) / 1000.0 / dt_));
+    pitchHold_.setHoldMs(p.pitchHoldMs);
     recentLen_ = std::clamp(static_cast<int>(std::nearbyint(std::max(0.0, p.noteWindowMs) / 1000.0 / dt_)), 1, recentCap_);
     while (recentCount_ > recentLen_) {  // shrink: drop the oldest values
         recentHead_ = (recentHead_ + 1) % recentCap_;
@@ -118,6 +120,7 @@ void PitchCorrector::setParams(const CorrectorParams& p) {
 
 void PitchCorrector::reset() {
     yin_.reset();
+    pitchHold_.reset();
     shifter_.reset();
     snapper_.reset();
     recentHead_ = recentCount_ = 0;
@@ -191,7 +194,7 @@ void PitchCorrector::update(const PitchEstimate& est) {
 
 double PitchCorrector::processSample(double x) {
     PitchEstimate est;
-    if (yin_.push(x, est)) update(est);  // a new estimate sets the ratio for the frame ending here
+    if (yin_.push(x, est)) update(pitchHold_.update(est, yin_.lastHopRms()));  // sets the ratio for the frame ending here
     return shifter_.processSample(x, ratio_);
 }
 

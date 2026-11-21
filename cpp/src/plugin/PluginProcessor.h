@@ -1,6 +1,7 @@
 // DSFP Tune audio plugin (AU / VST3 / Standalone): wraps dsfp::PitchCorrector.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -44,6 +45,8 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
     juce::AudioProcessorValueTreeState& state() { return apvts_; }
+    // Notes the current Snap to / Key / Scale settings allow (safe from any thread).
+    std::array<bool, 12> allowedPitchClasses() const;
 
     // Latest pitch estimate, published by the audio thread for the editor.
     std::atomic<float> displayF0{0.0f};
@@ -66,6 +69,7 @@ private:
     std::atomic<float>* noteWindow_ = nullptr;
     std::atomic<float>* noteJump_ = nullptr;
     std::atomic<float>* hold_ = nullptr;
+    std::atomic<float>* pitchHold_ = nullptr;
     std::atomic<float>* maxCorrection_ = nullptr;
 
     std::unique_ptr<dsfp::PitchCorrector> corrector_;

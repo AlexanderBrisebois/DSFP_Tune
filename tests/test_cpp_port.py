@@ -4,11 +4,13 @@ Runs the `dsfp_offline` tool built from cpp/ (skipped if it hasn't been built):
 
     cmake -S cpp -B cpp/build/core -G Ninja -DDSFP_BUILD_PLUGIN=OFF && cmake --build cpp/build/core
 
-The pitch hold (dsfp_tune/analysis/pitch_hold.py) isn't in the C++ yet, so the corrector is compared
-with Python's running plain YIN (see py_corrector).
+The reference is always the NumPy code: when the optional C++ bindings (dsfp_tune._native, which
+wrap this same C++) are built, Python's Yin and FrequencyShifter would otherwise run the C++ too and
+the comparison would prove nothing (see the numpy_reference fixture).
 """
 
 import csv
+import importlib
 import os
 import subprocess
 from pathlib import Path
@@ -16,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dsfp_tune.analysis import YinStream, yin_track
+from dsfp_tune.analysis import yin_track
 from dsfp_tune.correction import PitchCorrector
 from dsfp_tune.synthesis import freq_shift
 from dsfp_tune.theory import Key
@@ -34,6 +36,14 @@ def _find_tool():
 
 TOOL = _find_tool()
 pytestmark = pytest.mark.skipif(TOOL is None, reason="C++ dsfp_offline not built (see module docstring)")
+
+
+@pytest.fixture(autouse=True)
+def numpy_reference(monkeypatch):
+    """Python objects created in these tests use the NumPy code, never dsfp_tune._native."""
+    # importlib: the packages re-export functions with the same names as these modules.
+    for module in ("dsfp_tune.analysis.yin", "dsfp_tune.synthesis.freq_shift"):
+        monkeypatch.setattr(importlib.import_module(module), "_native", None)
 
 
 def run(mode, x, tmp_path, *opts, sr=SR):
@@ -71,11 +81,16 @@ def phrase(sr=SR):
     return f32(np.concatenate(parts) + 0.002 * rng.standard_normal(sum(map(len, parts))))
 
 
-def py_corrector(**kwargs):
-    """Python PitchCorrector as the C++ port works today: plain YIN, without the pitch hold."""
-    pc = PitchCorrector(SR, **kwargs)
-    pc.yin = YinStream(SR, hop_length=pc.hop_length)
-    return pc
+def breathy(sr=SR):
+    """A3 +30 ct with a loud noise gap (YIN drops out, the pitch hold bridges it), a 40 ms octave
+    glitch (held as a detection error) and a real octave leap, then silence."""
+    rng = np.random.default_rng(11)
+    parts = [held(57, 30, 0, 0.5, sr), 0.12 * rng.standard_normal(int(0.08 * sr)), held(57, 30, 0, 0.4, sr),
+             held(69, 30, 0, 0.04, sr), held(57, 30, 0, 0.3, sr), held(69, 30, 0, 0.4, sr), np.zeros(int(0.2 * sr))]
+    return f32(np.concatenate(parts))
+
+
+SIGNALS = {"phrase": phrase, "breathy": breathy}
 
 
 # --- YIN ---------------------------------------------------------------------------------------
@@ -135,14 +150,19 @@ CASES = {
     "pentatonic_tight": (dict(key=Key("E", "minor_pentatonic"), max_correction=0.6, release_ms=0),
                          ["--key", "4:minor_pentatonic", "--max-correction", 0.6, "--release-ms", 0]),
     "fft1024": (dict(n_fft=1024), ["--n-fft", 1024]),
+    "no_pitch_hold": (dict(pitch_hold_ms=0), ["--pitch-hold-ms", 0]),
+    "breathy": (dict(), [], "breathy"),
+    "breathy_no_pitch_hold": (dict(pitch_hold_ms=0), ["--pitch-hold-ms", 0], "breathy"),
+    "breathy_long_hold_d_major": (dict(pitch_hold_ms=700, key=Key("D", "major")),
+                                  ["--pitch-hold-ms", 700, "--key", "2:major"], "breathy"),
 }
 
 
 @pytest.mark.parametrize("case", list(CASES))
 def test_corrector_matches_python(tmp_path, case):
-    py_kwargs, cc_opts = CASES[case]
-    x = phrase()
-    pc = py_corrector(keep_history=True, **py_kwargs)
+    py_kwargs, cc_opts, *signal = CASES[case]
+    x = SIGNALS[signal[0] if signal else "phrase"]()
+    pc = PitchCorrector(SR, keep_history=True, **py_kwargs)
     lat = pc.latency
     py_out = pc.process(np.concatenate([x, np.zeros(lat)]))[lat : lat + len(x)]
 
@@ -164,6 +184,24 @@ def test_corrector_matches_python(tmp_path, case):
     assert np.abs([h.correction for h in hist]).max() > 0.1  # the case actually corrected something
 
 
+def test_breathy_signal_exercises_the_pitch_hold():
+    """The 'breathy' cases above only test the hold if it actually engages on that signal."""
+    x = breathy()
+    runs = {}
+    for ms in (0, 300):
+        pc = PitchCorrector(SR, pitch_hold_ms=ms, keep_history=True)
+        pc.process(x)
+        runs[ms] = pc.history
+    voiced = {ms: sum(h.voiced for h in hist) for ms, hist in runs.items()}
+    assert voiced[300] > voiced[0] + 5  # the noise gap is bridged
+    t = np.array([h.time for h in runs[300]])
+    f0 = np.array([h.f0 for h in runs[300]])
+    glitch = (t > 0.985) & (t < 1.015)  # inside the 40 ms octave-up glitch at 0.98-1.02 s
+    assert glitch.any() and np.all(f0[glitch] < 300)  # held near 224 Hz, not 448
+    leap = (t > 1.45) & (t < 1.7)
+    assert leap.any() and np.all(f0[leap] > 400)  # the long octave leap is accepted
+
+
 # --- the built plugin binaries (AU / VST3), loaded by a real plugin host --------------------------------
 
 BUILD = ROOT / "cpp/build/cmake"
@@ -182,6 +220,8 @@ PLUGIN_CASES = {
                "Max correction=300"],
               dict(amount=0.5, release_ms=200, hysteresis=0.3, note_window_ms=200, note_jump=1.0, hold_ms=100,
                    max_correction=3.0)),
+    "no_pitch_hold": (["Pitch hold=0"], dict(pitch_hold_ms=0)),
+    "breathy_long_hold": (["Pitch hold=700"], dict(pitch_hold_ms=700), "breathy"),
 }
 
 
@@ -191,8 +231,8 @@ def test_built_plugin_matches_python(tmp_path, fmt, case):
     """Render audio through the real AU / VST3 binary and compare with the Python corrector."""
     if not (HOST.is_file() and PLUGINS[fmt].exists()):
         pytest.skip("plugin not built (see cpp/README.md)")
-    params, py_kwargs = PLUGIN_CASES[case]
-    x = phrase()
+    params, py_kwargs, *signal = PLUGIN_CASES[case]
+    x = SIGNALS[signal[0] if signal else "phrase"]()
     src, out = tmp_path / "in.f32", tmp_path / "out.f32"
     x.astype("<f4").tofile(src)
     res = subprocess.run([str(HOST), str(PLUGINS[fmt]), str(src), str(out), str(SR), "333", *params],
@@ -201,7 +241,7 @@ def test_built_plugin_matches_python(tmp_path, fmt, case):
     y = np.fromfile(out, dtype="<f4").astype(np.float64)
 
     # The plugin uses 1024-point frames at 44.1/48 kHz (lower latency than the Python default of 2048).
-    pc = py_corrector(n_fft=1024, **py_kwargs)
+    pc = PitchCorrector(SR, n_fft=1024, **py_kwargs)
     lat = pc.latency
     ref = pc.process(np.concatenate([x, np.zeros(lat)]))[lat : lat + len(x)]
     assert len(y) == len(x)

@@ -8,8 +8,9 @@
 //   dsfp_offline correct <in.f32> <out.f32>    --sr 44100 [--frames f.csv] [--block 512] [options]
 //       like dsfp_tune.correction.correct_pitch -> float32, same length, no delay;
 //       frames csv: f0,voiced,target_midi,correction (one row per pitch estimate)
-//       options: --retune-ms --release-ms --amount --hysteresis --hold-ms --note-window-ms
-//                --note-jump --max-correction --key "<tonic 0-11>:<scale id>" --n-fft --overlap --hop
+//       options: --retune-ms --release-ms --amount --hysteresis --hold-ms --pitch-hold-ms
+//                --note-window-ms --note-jump --max-correction --key "<tonic 0-11>:<scale id>"
+//                --n-fft --overlap --hop
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -98,6 +99,7 @@ int runCorrect(const std::vector<double>& x, const std::string& out, const std::
     p.amount = num(o, "amount", 1);
     p.hysteresis = num(o, "hysteresis", 0.15);
     p.holdMs = num(o, "hold-ms", 60);
+    p.pitchHoldMs = num(o, "pitch-hold-ms", 300);
     p.noteWindowMs = num(o, "note-window-ms", 120);
     p.noteJump = num(o, "note-jump", 0.75);
     p.maxCorrection = num(o, "max-correction", 2);

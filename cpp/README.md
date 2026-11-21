@@ -11,6 +11,7 @@ cpp/
     Fft.*               radix-2 FFT with numpy-compatible rfft/irfft
     Yin.*               dsfp_tune/analysis/yin.py         (Yin, YinStream)
     FrequencyShifter.*  dsfp_tune/synthesis/freq_shift.py (phase vocoder)
+    PitchHold.*         dsfp_tune/analysis/pitch_hold.py  (PitchHold)
     PitchCorrector.*    dsfp_tune/correction.py           (NoteSnapper, PitchCorrector)
   src/plugin/   JUCE wrapper: parameters, processing, editor UI
   src/tools/
@@ -25,10 +26,11 @@ full Xcode is not required. JUCE 8.0.4 is used from `cpp/build/JUCE` if present,
 
 ```bash
 cmake -S cpp -B cpp/build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build cpp/build/cmake --target DSFPTune_AU DSFPTune_VST3 DSFPTune_Standalone
+cmake --build cpp/build/cmake --target DSFPTune_AU DSFPTune_VST3 DSFPTune_Standalone dsfp_plugin_host dsfp_offline
 ```
 
-The build copies the plugins into your user plugin folders:
+(`dsfp_plugin_host` and `dsfp_offline` are only for the tests.) The build copies the plugins into your user plugin
+folders (add `-DDSFP_INSTALL_PLUGIN=OFF` to the first command to skip that):
 
 - `~/Library/Audio/Plug-Ins/Components/DSFP Tune.component` (AU: GarageBand, Logic)
 - `~/Library/Audio/Plug-Ins/VST3/DSFP Tune.vst3`
@@ -51,7 +53,7 @@ auval -v aufx Dstn Dsfp
 If it doesn't appear: run the `auval` command above, then restart the Mac's AU registry with
 `killall -9 AudioComponentRegistrar` and reopen GarageBand.
 
-**Latency:** the plugin reports its delay (1024 samples ≈ 23 ms at 44.1/48 kHz) so GarageBand lines up playback.
+**Latency:** the plugin reports its delay (1023 samples ≈ 23 ms at 44.1 kHz, 21 ms at 48 kHz) so GarageBand lines up playback.
 While *recording* with monitoring on you'll hear that delay plus the audio buffer; for tracking, monitor dry and
 add the plugin afterwards.
 
@@ -70,10 +72,10 @@ Same settings as the dashboard's Correction card and the `tune.py autotune` opti
 | Note jump | `note_jump` | 75 cents |
 | Hold | `hold_ms` | 60 ms |
 | Max correction | `max_correction` | 200 cents |
+| Pitch hold | `pitch_hold_ms` | 300 ms |
 
 Stereo tracks are summed to mono for pitch detection and correction, and the result goes to both channels.
-Not in the plugin yet: chord harmony (`--harmony`) and the pitch hold (`pitch_hold_ms`, which bridges short
-YIN dropouts inside a note).
+Not in the plugin yet: chord harmony (`--harmony`) and the FFT-peak pitch detector (`--pitch fft`).
 
 ## Tests
 

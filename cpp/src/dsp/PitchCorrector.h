@@ -1,9 +1,10 @@
 // Streaming autotune: C++ port of dsfp_tune/correction.py (NoteSnapper, PitchCorrector).
 //
-//   input -> YinStream (f0) -> NoteSnapper (target note) -> attack/release smoothing -> FrequencyShifter
+//   input -> YinStream (f0) -> PitchHold -> NoteSnapper (target note) -> attack/release smoothing -> FrequencyShifter
 //
 // Real-time safe: everything is allocated in the constructor; setParams() and processSample()
-// never allocate. Chord harmony (Python `harmony=`) is not ported yet.
+// never allocate. Chord harmony (Python `harmony=`) and the FFT-peak pitch detector
+// (`pitch_method="fft"`) are not ported.
 #pragma once
 
 #include <array>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "dsp/FrequencyShifter.h"
+#include "dsp/PitchHold.h"
 #include "dsp/Yin.h"
 
 namespace dsfp {
@@ -34,6 +36,7 @@ struct CorrectorParams {
     double amount = 1.0;         // 0..1
     double hysteresis = 0.15;    // semitones
     double holdMs = 60.0;
+    double pitchHoldMs = 300.0;  // PitchHold: bridge YIN dropouts inside a note (0 = off)
     double noteWindowMs = 120.0;
     double noteJump = 0.75;      // semitones
     double maxCorrection = 2.0;  // semitones
@@ -96,6 +99,7 @@ private:
     double sampleRate_;
     int hop_;
     YinStream yin_;
+    PitchHold pitchHold_;
     FrequencyShifter shifter_;
     NoteSnapper snapper_;
     CorrectorParams params_;
