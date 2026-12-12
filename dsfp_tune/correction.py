@@ -10,9 +10,10 @@
   whole files offline.
 * :func:`correct_pitch` — convenience for a whole signal (latency removed).
 
-Chord harmony (``harmony > 0``, needs a 7-note key): the snapped note is the root of a triad
-built from the key (C major + A -> A minor: A, C, E). The third and fifth are two more shifted
-copies of the input, tuned to those notes and mixed under the lead at level ``harmony``.
+Chord harmony (``harmony > 0``, needs a 7-note key): extra shifted copies of the input sing other
+notes of the key relative to the snapped note, mixed under the lead at level ``harmony``. By default
+they're the third and fifth above (``harmony_intervals=(3, 5)``), a triad built from the key
+(C major + A -> A minor: A, C, E); any scale intervals can be chosen, e.g. ``(6,)`` or ``(-3, 3)``.
 
 Retune speed (attack): the applied correction (in semitones) moves toward the target correction
 with time constant ``retune_ms``. 0 ms snaps instantly (robotic, vibrato removed); 50-200 ms
@@ -30,7 +31,7 @@ import numpy as np
 
 from dsfp_tune.analysis import HeldPitchStream, PitchEstimate
 from dsfp_tune.synthesis import FrequencyShifter
-from dsfp_tune.theory import Key, diatonic_triad, freq_to_midi, parse_key
+from dsfp_tune.theory import Key, freq_to_midi, parse_key, scale_note
 from dsfp_tune.theory.notes import DEFAULT_A4
 
 __all__ = ["CorrectionFrame", "CorrectionResult", "NoteSnapper", "PitchCorrector", "correct_pitch"]
@@ -93,7 +94,7 @@ class CorrectionFrame:
     target_midi: float
     correction: float
     ratio: float
-    chord: tuple[int, ...] = ()  #: MIDI notes of the added triad (root, third, fifth); () = none
+    chord: tuple[int, ...] = ()  #: MIDI notes: the snapped root, then each harmony voice; () = none
 
 
 class PitchCorrector:
@@ -135,8 +136,12 @@ class PitchCorrector:
     hop_length:
         Samples between pitch estimates.
     harmony:
-        Level of each added chord voice (third and fifth) relative to the lead, e.g. 0.5.
-        0 (default) = off. Needs a 7-note ``key``.
+        Level of each added harmony voice relative to the lead, e.g. 0.5. 0 (default) = off.
+        Needs a 7-note ``key``.
+    harmony_intervals:
+        The harmony voices, one per entry, as scale intervals from the snapped note (see
+        :func:`~dsfp_tune.theory.scale_note`): 3 = a third above, 5 = a fifth, 8 = an octave,
+        negative = below. Default ``(3, 5)``: the key's triad. 1 to 4 voices, each 2..8 or -2..-8.
     pitch_hold_ms:
         When YIN loses the pitch inside a note (breathy tone, noise), carry the last pitch over
         for up to this long while the input stays loud, and ignore brief octave jumps (see
@@ -168,6 +173,7 @@ class PitchCorrector:
         hop_length: int = 256,
         a4: float = DEFAULT_A4,
         harmony: float = 0.0,
+        harmony_intervals: tuple[int, ...] = (3, 5),
         pitch_hold_ms: float = 300.0,
         pitch_method: str = "yin",
         keep_history: bool = False,
@@ -184,6 +190,7 @@ class PitchCorrector:
             raise ValueError("note_jump and max_correction must be > 0")
         if harmony < 0:
             raise ValueError("harmony must be >= 0")
+        harmony_intervals = check_harmony_intervals(harmony_intervals)
         self.sample_rate = int(sample_rate)
         self.hop_length = int(hop_length)
         self.a4 = float(a4)
@@ -197,13 +204,17 @@ class PitchCorrector:
         if self.harmony > 0:
             if self.snapper.key is None:
                 raise ValueError("harmony needs a key (chords are built from the key's notes)")
-            diatonic_triad(self.snapper.key, self.snapper.key.tonic + 60)  # raises if not a 7-note scale
-        # Third and fifth voices: separate shifters fed the same input, so latency matches the lead.
-        self._voices = [FrequencyShifter(n_fft, overlap) for _ in range(2)] if self.harmony > 0 else []
-        # Semitones from root to third and fifth. Kept from the last chord while muted, so the voice
-        # shifters never run at ratio 1: the shifter's exact pass-through at 1 resets its phases, and
-        # shifting again after that comes out about 4 dB quieter (no phase locking yet).
-        self._intervals = (4, 7)
+            if len(self.snapper.key.intervals) != 7:
+                raise ValueError(f"harmony needs a 7-note scale; {self.snapper.key.name} has "
+                                 f"{len(self.snapper.key.intervals)} notes")
+        self.harmony_intervals = harmony_intervals
+        # Harmony voices: separate shifters fed the same input, so latency matches the lead.
+        self._voices = [FrequencyShifter(n_fft, overlap) for _ in harmony_intervals] if self.harmony > 0 else []
+        # Semitones from the root to each voice (until the first chord: their size in a major scale).
+        # Kept from the last chord while muted, so the voice shifters never run at ratio 1: the
+        # shifter's exact pass-through at 1 resets its phases, and shifting again after that comes
+        # out about 4 dB quieter (no phase locking yet).
+        self._intervals = tuple(scale_note(_C_MAJOR, 60, n) - 60 for n in harmony_intervals)
         self._chord: tuple[int, ...] = ()
         self.voice_ratios = tuple(2.0 ** (iv / 12.0) for iv in self._intervals)
         # Chord voice level 0..1: glides (15 ms) toward 1 while a note is snapped, toward 0 otherwise.
@@ -276,13 +287,15 @@ class PitchCorrector:
             if not math.isnan(target):
                 root = int(target)
                 if not self._chord or self._chord[0] != root:
-                    self._chord = diatonic_triad(self.snapper.key, root)
-                    self._intervals = (self._chord[1] - root, self._chord[2] - root)
+                    self._chord = (root, *(scale_note(self.snapper.key, root, n) for n in self.harmony_intervals))
+                    self._intervals = tuple(m - root for m in self._chord[1:])
                 self._env_next = 1.0
             else:
                 self._chord = ()
                 self._env_next = 0.0
-            self.voice_ratios = tuple(2.0 ** ((self.correction + iv) / 12.0) for iv in self._intervals)
+            # (clamped to the shifter's range: only reachable with a huge max_correction)
+            self.voice_ratios = tuple(min(4.0, max(0.25, 2.0 ** ((self.correction + iv) / 12.0)))
+                                      for iv in self._intervals)
 
         self._n_estimates += 1
         end = self._n_estimates * self.hop_length
@@ -325,6 +338,24 @@ class PitchCorrector:
             pos += take
             self._since_estimate = (self._since_estimate + take) % self.hop_length
         return out
+
+
+_C_MAJOR = Key("C", "major")
+MAX_HARMONY_VOICES = 4
+
+
+def check_harmony_intervals(intervals) -> tuple[int, ...]:
+    """Validate ``harmony_intervals`` (see :class:`PitchCorrector`); returns them as a tuple of ints."""
+    try:
+        out = tuple(int(n) for n in intervals)
+    except (TypeError, ValueError):
+        raise ValueError(f"harmony_intervals must be a list of whole numbers, got {intervals!r}") from None
+    if not 1 <= len(out) <= MAX_HARMONY_VOICES:
+        raise ValueError(f"harmony_intervals needs 1 to {MAX_HARMONY_VOICES} intervals, got {len(out)}")
+    for n, raw in zip(out, intervals):
+        if n != raw or not 2 <= abs(n) <= 8:
+            raise ValueError(f"harmony interval {raw!r} must be 2..8 (above) or -2..-8 (below); 3 = a third")
+    return out
 
 
 @dataclass

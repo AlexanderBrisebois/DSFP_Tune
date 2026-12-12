@@ -15,6 +15,8 @@ const juce::Colour kAccent(0xff2dd4bf);
 const juce::Colour kOffKey(0xfff5a524);
 
 constexpr int kHeaderH = 100;  // title + readout (the readout needs 3 lines: caption, note, Hz/shift)
+constexpr int kChoiceRowH = 78;  // a panel with one row of labelled combo boxes
+constexpr int kPanelGap = 14;
 
 const char* const kNoteNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 
@@ -41,6 +43,8 @@ DSFPTuneLookAndFeel::DSFPTuneLookAndFeel() {
     setColour(juce::Slider::rotarySliderFillColourId, kAccent);
     setColour(juce::Slider::rotarySliderOutlineColourId, kBorder);
     setColour(juce::Slider::thumbColourId, kText);
+    setColour(juce::Slider::trackColourId, kAccent);
+    setColour(juce::Slider::backgroundColourId, kBorder);
     setColour(juce::ComboBox::backgroundColourId, kPanel2);
     setColour(juce::ComboBox::outlineColourId, kBorder);
     setColour(juce::ComboBox::textColourId, kText);
@@ -128,9 +132,25 @@ DSFPTuneEditor::DSFPTuneEditor(DSFPTuneProcessor& p) : AudioProcessorEditor(&p),
               "When pitch detection drops out inside a note (breathy or noisy singing), keep the last pitch for up "
               "to this long while the note is still sounding, and ignore brief octave jumps. 0 = off.");
 
+    setupKnob(harmony_, "harmony", "Harmony",
+              "Adds more voices singing other notes of the key with you, at this level (0% = off). Needs "
+              "\"Nearest note in key\" and a 7-note scale (major, minor or a mode).");
+    harmony_.slider.setSliderStyle(juce::Slider::LinearHorizontal);
+    harmony_.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 60, 20);
+    harmony_.label.setJustificationType(juce::Justification::centredLeft);
+    harmony_.label.setFont(juce::FontOptions(12.0f, juce::Font::bold));  // like the combo box labels
+    setupChoice(voice1_, "voice1", "Voice 1");
+    setupChoice(voice2_, "voice2", "Voice 2");
+    const juce::String voiceTip = "A harmony voice: this many scale steps from the note you sing, using the key's "
+                                  "own notes (3rd + 5th above = the key's chord).";
+    for (auto* c : {&voice1_, &voice2_}) {
+        c->box.setTooltip(voiceTip);
+        c->label.setTooltip(voiceTip);
+    }
+
     // Set after the children exist: a slider copies its value-box colours when the look-and-feel changes.
     setLookAndFeel(&lnf_);
-    setSize(760, 484);
+    setSize(760, 484 + kChoiceRowH + kPanelGap);
     setResizable(false, false);
     startTimerHz(30);
     timerCallback();
@@ -174,6 +194,15 @@ void DSFPTuneEditor::timerCallback() {
     scale_.box.setAlpha(keyMode ? 1.0f : 0.45f);
     tonic_.label.setAlpha(keyMode ? 1.0f : 0.45f);
     scale_.label.setAlpha(keyMode ? 1.0f : 0.45f);
+    // Harmony is built from the key's notes: only with a 7-note key.
+    const auto allowed = processor_.allowedPitchClasses();
+    const bool harmonyOk = keyMode && std::count(allowed.begin(), allowed.end(), true) == 7;
+    for (juce::Component* c : {static_cast<juce::Component*>(&harmony_.slider), static_cast<juce::Component*>(&harmony_.label),
+                               static_cast<juce::Component*>(&voice1_.box), static_cast<juce::Component*>(&voice1_.label),
+                               static_cast<juce::Component*>(&voice2_.box), static_cast<juce::Component*>(&voice2_.label)}) {
+        c->setEnabled(harmonyOk);
+        c->setAlpha(harmonyOk ? 1.0f : 0.45f);
+    }
 
     const uint32_t blocks = processor_.displayBlockCount.load();
     idleTicks_ = blocks != lastBlockCount_ ? 0 : std::min(idleTicks_ + 1, 1000);
@@ -202,6 +231,11 @@ void DSFPTuneEditor::timerCallback() {
             const int t = static_cast<int>(std::lround(target));
             tgt = noteName(t);
             shift = "shift " + centsText(100.0 * corr);
+            const int voices = processor_.displayChordSize.load();
+            if (voices > 0) {  // harmony notes, e.g. "shift +12 ct + C4 E4"
+                shift << " +";
+                for (int i = 0; i < voices; ++i) shift << " " << noteName(processor_.displayChord[static_cast<size_t>(i)].load());
+            }
         } else {
             shift = "not correcting";
         }
@@ -277,8 +311,10 @@ void DSFPTuneEditor::paint(juce::Graphics& g) {
         g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 12.0f, 1.0f);
     };
     auto body = getLocalBounds().withTrimmedTop(kHeaderH).reduced(20, 0).withTrimmedBottom(20);
-    panel(body.removeFromTop(78));
-    body.removeFromTop(14);
+    panel(body.removeFromTop(kChoiceRowH));
+    body.removeFromTop(kPanelGap);
+    panel(body.removeFromTop(kChoiceRowH));
+    body.removeFromTop(kPanelGap);
     panel(body);
 }
 
@@ -287,7 +323,7 @@ void DSFPTuneEditor::resized() {
     readoutArea_ = header.removeFromRight(330);
 
     auto body = getLocalBounds().withTrimmedTop(kHeaderH).reduced(20, 0).withTrimmedBottom(20);
-    auto choices = body.removeFromTop(78).reduced(16, 12);
+    auto choices = body.removeFromTop(kChoiceRowH).reduced(16, 12);
     const int gap = 14;
     const int w = (choices.getWidth() - 2 * gap) / 3;
     for (auto* c : {&mode_, &tonic_, &scale_}) {
@@ -298,7 +334,23 @@ void DSFPTuneEditor::resized() {
         c->box.setBounds(col.removeFromTop(30));
     }
 
-    body.removeFromTop(14);
+    // Harmony: level slider, then the two voices (same columns as the row above).
+    body.removeFromTop(kPanelGap);
+    auto harmonyRow = body.removeFromTop(kChoiceRowH).reduced(16, 12);
+    auto levelCol = harmonyRow.removeFromLeft(w);
+    harmonyRow.removeFromLeft(gap);
+    harmony_.label.setBounds(levelCol.removeFromTop(18));
+    levelCol.removeFromTop(4);
+    harmony_.slider.setBounds(levelCol.removeFromTop(30));
+    for (auto* c : {&voice1_, &voice2_}) {
+        auto col = harmonyRow.removeFromLeft(w);
+        harmonyRow.removeFromLeft(gap);
+        c->label.setBounds(col.removeFromTop(18));
+        col.removeFromTop(4);
+        c->box.setBounds(col.removeFromTop(30));
+    }
+
+    body.removeFromTop(kPanelGap);
     // Row 1: how the correction sounds (4 knobs, centred). Row 2: note detection (5 knobs).
     auto knobs = body.reduced(12, 10);
     const int rowGap = 12;

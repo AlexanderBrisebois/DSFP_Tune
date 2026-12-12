@@ -19,6 +19,9 @@ public:
     // Indices of dsfp::scales() offered by the "scale" parameter (chromatic is a separate mode).
     static const std::vector<int>& scaleChoices();
     static juce::StringArray tonicNames();
+    // Harmony voice choices: scale intervals 2..8 above, then 2..8 below ("3rd above", "Octave below").
+    static const std::vector<int>& harmonyIntervalChoices();
+    static juce::String intervalName(int interval);
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
@@ -59,6 +62,9 @@ public:
     std::atomic<float> displayTargetMidi{0.0f};  // NaN when not correcting
     std::atomic<float> displayCorrection{0.0f};  // semitones
     std::atomic<bool> displayBypassed{false};
+    // Harmony notes sounding now (MIDI, not the root); displayChordSize 0 = none.
+    std::array<std::atomic<int>, 2> displayChord{};
+    std::atomic<int> displayChordSize{0};
     // Bumped by every processed block; the editor blanks the readout when it stops changing
     // (transport stopped, plugin not being run).
     std::atomic<uint32_t> displayBlockCount{0};
@@ -84,6 +90,9 @@ private:
     std::atomic<float>* hold_ = nullptr;
     std::atomic<float>* pitchHold_ = nullptr;
     std::atomic<float>* maxCorrection_ = nullptr;
+    std::atomic<float>* harmony_ = nullptr;
+    std::atomic<float>* voice1_ = nullptr;
+    std::atomic<float>* voice2_ = nullptr;
 
     std::unique_ptr<dsfp::PitchCorrector> corrector_;
     std::vector<double> mono_;

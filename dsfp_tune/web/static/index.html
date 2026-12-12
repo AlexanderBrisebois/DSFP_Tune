@@ -132,6 +132,16 @@
         <label class="field-label" for="harmonyRange">Chord harmony <span id="harmonyValue">Off</span></label>
         <input type="range" id="harmonyRange" min="0" max="100" step="5" value="0">
         <div class="retune__scale"><span>off</span><span>as loud as you</span></div>
+        <div class="harmony-voices">
+          <div class="field">
+            <label class="field-label" for="voice1Select">Voice 1</label>
+            <select id="voice1Select"></select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="voice2Select">Voice 2</label>
+            <select id="voice2Select"></select>
+          </div>
+        </div>
         <p class="hint" id="harmonyHint"></p>
       </div>
       <p class="hint">Microphone recordings are autotuned to these settings. The pitch view previews the note each frame snaps to.</p>

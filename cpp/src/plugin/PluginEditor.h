@@ -49,6 +49,8 @@ private:
 
     Choice mode_, tonic_, scale_;
     std::array<Knob, 9> knobs_;
+    Knob harmony_;  // horizontal level slider
+    Choice voice1_, voice2_;
 
     // U+2013 en dash; juce::String(const char*) would read the UTF-8 bytes as Latin-1.
     const juce::String dash_ = juce::String::fromUTF8("\xe2\x80\x93");

@@ -45,6 +45,24 @@ std::array<bool, 12> keyPitchClasses(int tonic, int scaleIndex) {
     return a;
 }
 
+int scaleNote(const std::array<bool, 12>& allowed, int rootMidi, int interval) {
+    if (interval > -2 && interval < 2) return -1;
+    if (interval > 8 || interval < -8) return -1;
+    int pcs[12], m = 0, i = -1;
+    const int rootPc = ((rootMidi % 12) + 12) % 12;
+    for (int pc = 0; pc < 12; ++pc)
+        if (allowed[static_cast<size_t>(pc)]) {
+            if (pc == rootPc) i = m;
+            pcs[m++] = pc;
+        }
+    if (i < 0) return -1;
+    const int steps = interval > 0 ? interval - 1 : interval + 1;
+    const int j = i + steps;
+    const int octaves = j >= 0 ? j / m : -((-j + m - 1) / m);  // floor division, like Python divmod
+    const int r = j - octaves * m;
+    return rootMidi + pcs[r] - pcs[i] + 12 * octaves;
+}
+
 // ---------------------------------------------------------------------------
 // NoteSnapper
 // ---------------------------------------------------------------------------
@@ -144,15 +162,36 @@ PitchCorrector::PitchCorrector(double sampleRate, int nFft, int overlap, int hop
         throw std::invalid_argument("the shifter hop (nFft/overlap) must be a multiple of the pitch hop");
     // Pass the voice (YIN needs the harmonics too), stop what would alias: cutoff at 40% of the YIN rate.
     if (decimation_ > 1) antiAlias_.design(sampleRate, 0.4 * sampleRate / decimation_);
+    voices_.reserve(kMaxHarmonyVoices);
+    for (int k = 0; k < kMaxHarmonyVoices; ++k) voices_.emplace_back(nFft, overlap);
+    envDecay_ = std::exp(-1.0 / (0.015 * sampleRate));
+    envDelay_.assign(static_cast<size_t>(std::max(1, shifter_.latency())), 0.0);
     recentCap_ = std::max(1, static_cast<int>(std::nearbyint(maxNoteWindowMs / 1000.0 / dt_)));
     recent_.assign(static_cast<size_t>(recentCap_), 0.0);
     sortScratch_.assign(static_cast<size_t>(recentCap_), 0.0);
     setParams(CorrectorParams{});
+    resetHarmony();
     status_.f0 = kNaN;
     status_.targetMidi = kNaN;
 }
 
+void PitchCorrector::resetHarmony() {
+    // Until the first chord each voice uses its interval's size in a major scale (as in Python).
+    for (size_t k = 0; k < voices_.size(); ++k) {
+        voices_[k].reset();
+        const int n = scaleNote(keyPitchClasses(0, 0), 60, params_.harmonyIntervals[k]);
+        voiceSemis_[k] = n < 0 ? 0.0 : n - 60;
+        voiceRatio_[k] = std::pow(2.0, voiceSemis_[k] / 12.0);
+        voiceRunning_[k] = false;
+    }
+    env_ = envTarget_ = envNext_ = 0.0;
+    std::fill(envDelay_.begin(), envDelay_.end(), 0.0);
+    envPos_ = 0;
+    status_.chordSize = 0;
+}
+
 void PitchCorrector::setParams(const CorrectorParams& p) {
+    const auto oldIntervals = params_.harmonyIntervals;
     params_ = p;
     params_.amount = std::clamp(p.amount, 0.0, 1.0);
     params_.retuneMs = std::max(0.0, p.retuneMs);
@@ -168,9 +207,25 @@ void PitchCorrector::setParams(const CorrectorParams& p) {
     }
     snapper_.setHysteresis(std::max(0.0, p.hysteresis));
     snapper_.setAllowed(p.allowed);
+
+    params_.harmony = std::max(0.0, p.harmony);
+    int keyNotes = 0;
+    for (bool b : p.allowed) keyNotes += b ? 1 : 0;
+    harmonyKey_ = keyNotes == 7;
+    for (size_t k = 0; k < params_.harmonyIntervals.size(); ++k) {
+        int& n = params_.harmonyIntervals[k];
+        if (n > -2 && n < 2) n = 0;  // invalid = off
+        if (n > 8 || n < -8) n = 0;
+        if (n != oldIntervals[k]) {  // a new voice interval: its major-scale size until the next chord
+            const int note = scaleNote(keyPitchClasses(0, 0), 60, n);
+            voiceSemis_[k] = note < 0 ? 0.0 : note - 60;
+            voiceRatio_[k] = std::clamp(std::pow(2.0, (correction_ + voiceSemis_[k]) / 12.0), 0.25, 4.0);
+        }
+    }
 }
 
 void PitchCorrector::reset() {
+    resetHarmony();
     antiAlias_.reset();
     decimCount_ = 0;
     hopSumSq_ = 0.0;
@@ -240,6 +295,27 @@ void PitchCorrector::update(const PitchEstimate& est) {
     if (desired == 0.0 && std::abs(correction_) < 0.005) correction_ = 0.0;  // < 0.5 cent: bypass exactly
     ratio_ = std::pow(2.0, correction_ / 12.0);
 
+    // Harmony (Python PitchCorrector._update): voices on the key's notes relative to the snapped root.
+    status_.chordSize = 0;
+    if (!std::isnan(target) && harmonyKey_) {
+        const int root = static_cast<int>(target);
+        status_.chord[0] = root;
+        int size = 1;
+        for (size_t k = 0; k < params_.harmonyIntervals.size(); ++k) {
+            if (params_.harmonyIntervals[k] == 0) continue;
+            const int note = scaleNote(params_.allowed, root, params_.harmonyIntervals[k]);
+            if (note < 0) continue;
+            voiceSemis_[k] = note - root;
+            status_.chord[static_cast<size_t>(size++)] = note;
+        }
+        if (params_.harmony > 0.0) status_.chordSize = size;  // (Python has no chord with harmony off)
+        envNext_ = 1.0;
+    } else {
+        envNext_ = 0.0;
+    }
+    for (size_t k = 0; k < voiceRatio_.size(); ++k)  // follow the lead's applied correction
+        voiceRatio_[k] = std::clamp(std::pow(2.0, (correction_ + voiceSemis_[k]) / 12.0), 0.25, 4.0);
+
     status_.f0 = est.f0;
     status_.voiced = est.voiced;
     status_.targetMidi = target;
@@ -251,8 +327,12 @@ void PitchCorrector::update(const PitchEstimate& est) {
 
 double PitchCorrector::processSample(double x) {
     PitchEstimate est;
+    bool estimated = false;
     if (decimation_ == 1) {
-        if (yin_.push(x, est)) update(pitchHold_.update(est, yin_.lastHopRms()));  // sets the ratio for the frame ending here
+        if (yin_.push(x, est)) {  // sets the ratio for the frame ending here
+            update(pitchHold_.update(est, yin_.lastHopRms()));
+            estimated = true;
+        }
     } else {
         // Every decimation_-th filtered sample goes to YIN, so estimates still land at the end of each hop.
         // The pitch hold's level check uses the full-rate input (the filter removes some of the
@@ -265,10 +345,38 @@ double PitchCorrector::processSample(double x) {
                 const double rms = std::sqrt(hopSumSq_ / hop_);
                 hopSumSq_ = 0.0;
                 update(pitchHold_.update(est, rms));
+                estimated = true;
             }
         }
     }
-    return shifter_.processSample(x, ratio_);
+    double out = shifter_.processSample(x, ratio_);
+
+    // Harmony voice level: glides toward its target; a new target starts after the estimate's
+    // sample (Python: at the next hop), and the level is delayed to line up with the shifted audio.
+    env_ = envTarget_ + (env_ - envTarget_) * envDecay_;
+    if (estimated) envTarget_ = envNext_;
+    const double level = envDelay_[static_cast<size_t>(envPos_)];
+    envDelay_[static_cast<size_t>(envPos_)] = env_;
+    if (++envPos_ == static_cast<int>(envDelay_.size())) envPos_ = 0;
+
+    if (params_.harmony > 0.0) {
+        double chord = 0.0;
+        for (size_t k = 0; k < voices_.size(); ++k) {
+            if (params_.harmonyIntervals[k] == 0) {
+                voiceRunning_[k] = false;
+                continue;
+            }
+            if (!voiceRunning_[k]) {  // (re)started: don't play audio left over from long ago
+                voices_[k].reset();
+                voiceRunning_[k] = true;
+            }
+            chord += voices_[k].processSample(x, voiceRatio_[k]);
+        }
+        out += params_.harmony * level * chord;
+    } else {
+        voiceRunning_.fill(false);
+    }
+    return out;
 }
 
 void PitchCorrector::process(const double* in, double* out, int n) {

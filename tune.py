@@ -13,6 +13,7 @@
     python tune.py autotune take.wav --key "A minor" --retune-ms 0
     python tune.py autotune --live               # real-time correction (headphones!)
     python tune.py autotune take.wav --key C --harmony 0.5   # add the key's triad on each note
+    python tune.py autotune take.wav --key C --harmony 0.5 --harmony-intervals 6   # a sixth above instead
     python tune.py pitch take.wav --pitch fft    # pitch from the largest FFT peak instead of YIN
 """
 
@@ -237,7 +238,15 @@ def _parse_key_arg(text: str | None):
         raise SystemExit(f"tune.py autotune: bad --key {text!r}: {exc}")
 
 
+def _interval_list(intervals) -> str:
+    from dsfp_tune.theory import interval_name
+
+    return ", ".join(interval_name(n) for n in intervals)
+
+
 def _correction_settings(args: argparse.Namespace, default_fft: int) -> dict:
+    from dsfp_tune.correction import check_harmony_intervals
+
     key = _parse_key_arg(args.key)
     if args.harmony < 0:
         raise SystemExit("tune.py autotune: --harmony must be >= 0")
@@ -250,9 +259,14 @@ def _correction_settings(args: argparse.Namespace, default_fft: int) -> dict:
             raise SystemExit('tune.py autotune: --harmony needs --key (e.g. --key "C major")')
         if len(key.intervals) != 7:
             raise SystemExit(f"tune.py autotune: --harmony needs a 7-note key; {key.name} has {len(key.intervals)} notes")
+    try:
+        intervals = check_harmony_intervals([int(t) for t in args.harmony_intervals.replace(" ", "").split(",")])
+    except ValueError as exc:
+        raise SystemExit(f"tune.py autotune: bad --harmony-intervals {args.harmony_intervals!r}: {exc}")
     return dict(
         key=key,
         harmony=args.harmony,
+        harmony_intervals=intervals,
         retune_ms=args.retune_ms,
         release_ms=args.release_ms,
         amount=args.amount,
@@ -289,7 +303,8 @@ def cmd_autotune(args: argparse.Namespace) -> None:
 
     key = settings["key"]
     print(f"correcting: key {key.name if key else 'chromatic (any semitone)'}, retune {args.retune_ms:g} ms, pitch {args.pitch}"
-          + (f", chord harmony {args.harmony:g}" if args.harmony else "") + " ...")
+          + (f", chord harmony {args.harmony:g} ({_interval_list(settings['harmony_intervals'])})"
+             if args.harmony else "") + " ...")
     result = correct_pitch(sig.samples, sig.sample_rate, **settings)
 
     shifted = result.correction[result.voiced] * 100
@@ -471,6 +486,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--harmony", type=float, default=0.0, metavar="LEVEL",
                    help="add the key's triad on each snapped note (C major + A -> A C E): level of the third "
                    "and fifth voices relative to the lead, e.g. 0.5 (default 0 = off; needs --key)")
+    p.add_argument("--harmony-intervals", default="3,5", metavar="LIST",
+                   help="which harmony voices, as scale intervals from the sung note: 3 = third above, 6 = sixth, "
+                   "8 = octave, -3 = third below; comma-separated, up to 4 (default 3,5 = the triad)")
     p.add_argument("--live", action="store_true", help="real-time: microphone -> corrected audio -> headphones")
     p.add_argument("--seconds", type=float, default=5.0, help="recording length (default 5)")
     p.add_argument("--out", help="corrected WAV path (default data/output/<name>_tuned.wav)")

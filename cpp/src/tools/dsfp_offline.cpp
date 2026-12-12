@@ -7,9 +7,11 @@
 //       like dsfp_tune.synthesis.freq_shift     -> float32, same length, no delay
 //   dsfp_offline correct <in.f32> <out.f32>    --sr 44100 [--frames f.csv] [--block 512] [options]
 //       like dsfp_tune.correction.correct_pitch -> float32, same length, no delay;
-//       frames csv: f0,voiced,target_midi,correction (one row per pitch estimate)
+//       frames csv: f0,voiced,target_midi,correction,chord (one row per pitch estimate; chord =
+//       space-separated MIDI notes, root first)
 //       options: --retune-ms --release-ms --amount --hysteresis --hold-ms --pitch-hold-ms
 //                --note-window-ms --note-jump --max-correction --key "<tonic 0-11>:<scale id>"
+//                --harmony <level> --harmony-intervals 3,5
 //                --n-fft --overlap --hop --decimate (YIN on a downsampled copy, as the plugin at 88.2 kHz+)
 //       --switch-at <sample> --then-<option> <value> ...: change those options (on top of the
 //       others) from that input sample on, like a knob turned during playback
@@ -51,7 +53,8 @@ void saveF32(const std::string& path, const std::vector<double>& x) {
 using Options = std::map<std::string, std::string>;
 
 const std::vector<std::string> kParamOptions = {"retune-ms", "release-ms", "amount", "hysteresis", "hold-ms",
-                                                "pitch-hold-ms", "note-window-ms", "note-jump", "max-correction", "key"};
+                                                "pitch-hold-ms", "note-window-ms", "note-jump", "max-correction", "key",
+                                                "harmony", "harmony-intervals"};
 
 std::vector<std::string> allowedOptions(const std::string& mode) {
     if (mode == "yin") return {"sr", "hop", "f-min", "f-max"};
@@ -134,6 +137,21 @@ dsfp::CorrectorParams readParams(const Options& o, const std::string& prefix, ds
     p.noteWindowMs = num(o, prefix + "note-window-ms", p.noteWindowMs);
     p.noteJump = num(o, prefix + "note-jump", p.noteJump);
     p.maxCorrection = num(o, prefix + "max-correction", p.maxCorrection);
+    p.harmony = num(o, prefix + "harmony", p.harmony);
+    if (auto it = o.find(prefix + "harmony-intervals"); it != o.end()) {
+        p.harmonyIntervals.fill(0);
+        size_t k = 0, start = 0;
+        const std::string& text = it->second;
+        while (start <= text.size()) {
+            const size_t comma = std::min(text.find(',', start), text.size());
+            if (k == p.harmonyIntervals.size()) throw std::runtime_error("at most 4 harmony intervals");
+            const int n = std::stoi(text.substr(start, comma - start));
+            if (n > -2 && n < 2) throw std::runtime_error("harmony intervals are 2..8 or -2..-8");
+            if (n > 8 || n < -8) throw std::runtime_error("harmony intervals are 2..8 or -2..-8");
+            p.harmonyIntervals[k++] = n;
+            start = comma + 1;
+        }
+    }
     if (auto it = o.find(prefix + "key"); it != o.end()) {
         const auto colon = it->second.find(':');
         if (colon == std::string::npos) throw std::runtime_error("--key must look like 9:minor");
@@ -183,9 +201,12 @@ int runCorrect(const std::vector<double>& x, const std::string& out, const Optio
     if (auto it = o.find("frames"); it != o.end()) {
         std::ofstream f(it->second);
         f.precision(17);
-        f << "f0,voiced,target_midi,correction\n";
-        for (const auto& s : log.rows)
-            f << s.f0 << "," << (s.voiced ? 1 : 0) << "," << s.targetMidi << "," << s.correction << "\n";
+        f << "f0,voiced,target_midi,correction,chord\n";
+        for (const auto& s : log.rows) {
+            f << s.f0 << "," << (s.voiced ? 1 : 0) << "," << s.targetMidi << "," << s.correction << ",";
+            for (int i = 0; i < s.chordSize; ++i) f << (i ? " " : "") << s.chord[static_cast<size_t>(i)];
+            f << "\n";
+        }
     }
     std::cerr << "latency " << lat << " samples, " << log.rows.size() << " estimates\n";
     return 0;

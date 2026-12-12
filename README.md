@@ -74,7 +74,7 @@ audio ──► 1. pitch detection ──► 2. target note ──► 3. pitch s
 | Real-time autotune through headphones — `tune.py autotune --live` | ✅ Works; ~120 ms total latency on the built-in mic |
 | Test on real vocal recordings; tune YIN and correction settings | 🔜 Next |
 | Formant preservation, phase locking (less "phasey" sound), lower live latency | ⏳ Planned |
-| Audio plugin: AU (GarageBand, Logic) + VST3 + Standalone, C++ port of the DSP — `cpp/` | ✅ Done (no chord harmony yet) |
+| Audio plugin: AU (GarageBand, Logic) + VST3 + Standalone, C++ port of the DSP (with harmony) — `cpp/` | ✅ Done (no FFT-peak pitch yet) |
 
 ## Layout
 
@@ -150,6 +150,8 @@ python tune.py autotune data/audio/take.wav                # correct a file → 
 python tune.py autotune --key "A minor" --retune-ms 0      # only A-minor notes, instant (robotic) correction
 python tune.py autotune --retune-ms 150                    # gentle correction that keeps vibrato
 python tune.py autotune --amount 0.5 --release-ms 200      # pull notes halfway; let go slowly when notes end
+python tune.py autotune --key C --harmony 0.5              # add the key's chord (3rd + 5th above) on each note
+python tune.py autotune --key C --harmony 0.5 --harmony-intervals 6,-3   # a 6th above and a 3rd below instead
 python tune.py autotune --live                             # real time: mic → corrected voice → headphones (Ctrl+C)
 ```
 
@@ -185,6 +187,8 @@ In the page:
 - **Snapping:** off, nearest note (chromatic), or nearest note in a key (12 tonics x 15 scales). The choice is
   saved to `data/output/dashboard_settings.json` and used for the autotuned playback; code can read it with
   `dsfp_tune.web.load_settings()`, which returns a `SnapSettings(mode, tonic, scale)` with a `.key` property.
+  With a 7-note key, **Chord harmony** adds voices on other notes of the key; **Voice 1** and **Voice 2** pick
+  them (3rd above, 6th above, octave below, ...; default 3rd + 5th above = the key's chord).
 - **Advanced** (second tab of the Correction card): sliders for how the autotune behaves. Each sets a
   `PitchCorrector` argument, and changing one re-processes the last take. **Reset to defaults** restores them all.
   Values are kept in this browser (localStorage).
@@ -277,6 +281,9 @@ result.samples, result.times, result.f0, result.target_midi, result.correction
 pc = PitchCorrector(44100, key="A minor", n_fft=1024)  # streaming (any block size)
 out_block = pc.process(in_block)                       # delayed by pc.latency samples
 pc.latest                                              # CorrectionFrame: f0, target_midi, correction, ratio
+
+# Harmony voices on the key's notes (needs a 7-note key): 3 = 3rd above, 6 = 6th, 8 = octave, -3 = 3rd below.
+y = correct_pitch(x, 44100, key="C major", harmony=0.5, harmony_intervals=(6, -3)).samples
 ```
 
 ## Notes and keys database

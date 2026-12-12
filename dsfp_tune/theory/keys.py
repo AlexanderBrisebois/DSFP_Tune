@@ -148,6 +148,34 @@ def diatonic_triad(key: Key, root_midi: int) -> tuple[int, int, int]:
     return root_midi, third, fifth
 
 
+def scale_note(key: Key, root_midi: int, interval: int) -> int:
+    """The note of ``key`` that is ``interval`` above (or below) ``root_midi``, as MIDI.
+
+    ``interval`` counts like musicians do, in scale steps: 2 = a second, 3 = a third, 5 = a fifth,
+    8 = an octave; negative = below (-3 = a third below). The size comes from the key, so in C major
+    a third above A is C (minor third) and a third above C is E (major third). ``root_midi`` must be
+    in the key; unison (0, 1, -1) is not an interval here.
+    """
+    interval = int(interval)
+    if -1 <= interval <= 1:
+        raise ValueError(f"interval must be 2 or more (above) or -2 or less (below), got {interval}")
+    root_midi = int(root_midi)
+    pcs = sorted(key.pitch_classes)
+    if root_midi % 12 not in pcs:
+        raise ValueError(f"MIDI note {root_midi} is not in {key.name}")
+    i = pcs.index(root_midi % 12)
+    steps = interval - 1 if interval > 0 else interval + 1
+    octaves, j = divmod(i + steps, len(pcs))
+    return root_midi + pcs[j] - pcs[i] + 12 * octaves
+
+
+def interval_name(interval: int) -> str:
+    """3 -> "3rd above", -6 -> "6th below", 8 -> "octave above"."""
+    n = abs(int(interval))
+    word = "octave" if n == 8 else f"{n}{'nd' if n == 2 else 'rd' if n == 3 else 'th'}"
+    return f"{word} {'above' if interval > 0 else 'below'}"
+
+
 def all_keys(scales: tuple[str, ...] | None = None) -> list[Key]:
     """Every tonic (12) x every scale (default: all in SCALES except chromatic)."""
     scales = scales or tuple(s for s in SCALES if s != "chromatic")

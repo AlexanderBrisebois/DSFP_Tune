@@ -1,10 +1,10 @@
 // Streaming autotune: C++ port of dsfp_tune/correction.py (NoteSnapper, PitchCorrector).
 //
 //   input -> YinStream (f0) -> PitchHold -> NoteSnapper (target note) -> attack/release smoothing -> FrequencyShifter
+//                                                                    \-> harmony voices (more FrequencyShifters)
 //
 // Real-time safe: everything is allocated in the constructor; setParams() and processSample()
-// never allocate. Chord harmony (Python `harmony=`) and the FFT-peak pitch detector
-// (`pitch_method="fft"`) are not ported.
+// never allocate. The FFT-peak pitch detector (`pitch_method="fft"`) is not ported.
 #pragma once
 
 #include <array>
@@ -29,6 +29,13 @@ const std::vector<ScaleDef>& scales();
 std::array<bool, 12> keyPitchClasses(int tonic, int scaleIndex);
 std::array<bool, 12> chromaticPitchClasses();
 
+// dsfp_tune.theory.scale_note: the note of the key (`allowed`) `interval` scale steps from
+// `rootMidi`, counted like musicians (3 = third above, 8 = octave, -3 = third below). Returns -1
+// if the root isn't in the key or the interval is not 2..8 / -2..-8.
+int scaleNote(const std::array<bool, 12>& allowed, int rootMidi, int interval);
+
+constexpr int kMaxHarmonyVoices = 4;
+
 // Settings that can change while running (all cheap to apply). Units match the Python arguments.
 struct CorrectorParams {
     double retuneMs = 25.0;      // attack
@@ -42,6 +49,11 @@ struct CorrectorParams {
     double maxCorrection = 2.0;  // semitones
     double a4 = 440.0;
     std::array<bool, 12> allowed = chromaticPitchClasses();
+    // Harmony (Python harmony=, harmony_intervals=): level of the added voices relative to the lead
+    // (0 = off), and each voice's scale interval from the snapped note (0 = voice off). Only sounds
+    // with a 7-note key in `allowed`, like Python (which refuses other keys).
+    double harmony = 0.0;
+    std::array<int, kMaxHarmonyVoices> harmonyIntervals{3, 5, 0, 0};
 };
 
 // Snapshot of the latest pitch estimate, for displays.
@@ -52,6 +64,9 @@ struct CorrectorStatus {
     double correction = 0.0;   // applied shift, semitones
     double ratio = 1.0;
     long estimateIndex = 0;    // number of estimates so far
+    // Harmony: the snapped root, then each sounding voice's note (MIDI); chordSize 0 = none.
+    std::array<int, kMaxHarmonyVoices + 1> chord{};
+    int chordSize = 0;
 };
 
 class NoteSnapper {
@@ -141,6 +156,18 @@ private:
 
     int unvoicedRun_ = 0;
     double desired_ = 0.0, correction_ = 0.0, ratio_ = 1.0;
+
+    // Harmony voices.
+    std::vector<FrequencyShifter> voices_;
+    std::array<double, kMaxHarmonyVoices> voiceSemis_{};  // root -> voice; kept while muted (never ratio 1)
+    std::array<double, kMaxHarmonyVoices> voiceRatio_{};
+    std::array<bool, kMaxHarmonyVoices> voiceRunning_{};  // processed on the last sample
+    bool harmonyKey_ = false;                             // `allowed` has 7 notes
+    double env_ = 0.0, envTarget_ = 0.0, envNext_ = 0.0, envDecay_ = 0.0;  // voice level, 15 ms glide
+    std::vector<double> envDelay_;                        // the level, delayed by the shifter latency
+    int envPos_ = 0;
+    void resetHarmony();
+
     CorrectorStatus status_;
     void (*cb_)(void*, const CorrectorStatus&) = nullptr;
     void* cbCtx_ = nullptr;

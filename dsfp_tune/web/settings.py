@@ -12,8 +12,10 @@ Modes:
     chromatic  snap to the nearest note of the 12-note scale
     key        snap to the nearest note in ``Key(tonic, scale)``
 
-``harmony`` (0..1, default 0 = off) is the level of the added triad voices; it only applies in
+``harmony`` (0..1, default 0 = off) is the level of the added harmony voices; it only applies in
 ``key`` mode with a 7-note scale (pass it as ``PitchCorrector(..., harmony=s.harmony)``).
+``harmony_intervals`` picks the voices as scale intervals from the sung note (default ``(3, 5)``:
+third and fifth above, the key's triad; 6 = sixth, 8 = octave, -3 = third below; up to 4).
 
 ``pitch_method`` (``"yin"`` default, or ``"fft"``) picks the pitch detector for the pitch view,
 the live microphone and the autotune (``PitchCorrector(..., pitch_method=s.pitch_method)``).
@@ -25,6 +27,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from dsfp_tune.correction import check_harmony_intervals
 from dsfp_tune.theory import Key, parse_pitch_class
 
 SNAP_MODES = ("off", "chromatic", "key")
@@ -40,6 +43,7 @@ class SnapSettings:
     scale: str = "major"
     harmony: float = 0.0      # chord voice level, see dsfp_tune.correction.PitchCorrector
     pitch_method: str = "yin"  # pitch detector: "yin" or "fft" (largest FFT peak)
+    harmony_intervals: tuple[int, ...] = (3, 5)  # harmony voices, see PitchCorrector(harmony_intervals=)
 
     @classmethod
     def from_dict(cls, data: dict) -> "SnapSettings":
@@ -62,7 +66,14 @@ class SnapSettings:
         pitch_method = str(data.get("pitch_method", cls.pitch_method)).lower()
         if pitch_method not in PITCH_METHODS:
             raise ValueError(f"pitch_method must be one of {', '.join(PITCH_METHODS)}, got {pitch_method!r}")
-        return cls(mode, tonic, scale, harmony, pitch_method)
+        intervals = data.get("harmony_intervals", cls.harmony_intervals)
+        if isinstance(intervals, str):  # "3,5" from a query string
+            try:
+                intervals = [int(t) for t in intervals.split(",") if t.strip()]
+            except ValueError:
+                raise ValueError(f"harmony_intervals must look like 3,5, got {intervals!r}") from None
+        harmony_intervals = check_harmony_intervals(intervals)
+        return cls(mode, tonic, scale, harmony, pitch_method, harmony_intervals)
 
     @property
     def key(self) -> Key | None:

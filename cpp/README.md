@@ -80,10 +80,20 @@ Same settings as the dashboard's Correction card and the `tune.py autotune` opti
 | Hold | `hold_ms` | 60 ms |
 | Max correction | `max_correction` | 200 cents |
 | Pitch hold | `pitch_hold_ms` | 300 ms |
+| Harmony | `harmony` | 0 % (off) |
+| Voice 1, Voice 2 | `harmony_intervals` | 3rd above, 5th above |
 
 Stereo tracks are summed to mono for pitch detection and correction, and the result goes to both channels.
 Non-finite input samples (NaN/Inf from a broken plugin earlier in the chain) are treated as silence.
-Not in the plugin yet: chord harmony (`--harmony`) and the FFT-peak pitch detector (`--pitch fft`).
+Not in the plugin yet: the FFT-peak pitch detector (`--pitch fft`).
+
+**Harmony** adds voices singing other notes of the key along with you: **Harmony** is their level (0 % = off),
+**Voice 1** and **Voice 2** pick each one as a scale interval from the note you sing (2nd to octave, above or
+below; Voice 2 can be off). The default 3rd + 5th above is the key's own chord on each note (A in C major → A C E).
+Harmony needs **Nearest note in key** with a 7-note scale (major, minor or a mode); otherwise the panel is greyed
+out and no voices are added. The readout lists the harmony notes after the shift. Each voice is another shifted
+copy of your voice (about 2× the CPU for two voices), mixed under the lead without limiting, so lower the track
+or the Harmony level if it clips.
 
 ## Tests
 

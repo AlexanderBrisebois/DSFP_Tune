@@ -35,7 +35,7 @@ const ADVANCED_STORE = 'dsfp-advanced';
 
 const state = {
   theory: null,
-  settings: { mode: 'chromatic', tonic: 0, scale: 'major', harmony: 0, pitch_method: 'yin' },
+  settings: { mode: 'chromatic', tonic: 0, scale: 'major', harmony: 0, pitch_method: 'yin', harmony_intervals: [3, 5] },
   source: 'file',
   file: null,      // { name, duration, sampleRate, samples, peaks, track, midi }
   live: null,      // see startMic()
@@ -147,6 +147,16 @@ function buildSettingsUI() {
   const harmony = $('harmonyRange');
   harmony.addEventListener('input', () => { $('harmonyValue').textContent = harmonyLabel(+harmony.value / 100); });
   harmony.addEventListener('change', () => { state.settings.harmony = +harmony.value / 100; settingsChanged(); });
+  // Harmony voices: scale intervals from the sung note (3 = third above, -3 = third below). Voice 2 can be off.
+  for (const [id, withOff] of [['voice1Select', false], ['voice2Select', true]]) {
+    const sel = $(id);
+    if (withOff) sel.add(new Option('Off', '0'));
+    for (const n of HARMONY_INTERVALS) sel.add(new Option(intervalName(n), String(n)));
+    sel.addEventListener('change', () => {
+      state.settings.harmony_intervals = [+$('voice1Select').value, +$('voice2Select').value].filter((n) => n !== 0);
+      settingsChanged();
+    });
+  }
   $('pitchMethod').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-method]');
     if (!b || b.dataset.method === state.settings.pitch_method) return;
@@ -215,6 +225,17 @@ function syncServerStatus() {
 
 function harmonyLabel(level) { return level > 0 ? `${Math.round(level * 100)}%` : 'Off'; }
 
+const HARMONY_INTERVALS = [2, 3, 4, 5, 6, 7, 8, -2, -3, -4, -5, -6, -7, -8];
+/** 3 -> "3rd above", -8 -> "Octave below" (same as dsfp_tune.theory.interval_name). */
+function intervalName(n) {
+  const a = Math.abs(n), word = a === 8 ? 'Octave' : `${a}${a === 2 ? 'nd' : a === 3 ? 'rd' : 'th'}`;
+  return `${word} ${n > 0 ? 'above' : 'below'}`;
+}
+function harmonyIntervals() {
+  const iv = state.settings.harmony_intervals;
+  return Array.isArray(iv) && iv.length ? iv : [3, 5];
+}
+
 /** Chord harmony needs a key with 7 notes (the chord is built from the key's own notes). */
 function harmonyAvailable() { return state.settings.mode === 'key' && keyInfo().pitch_classes.length === 7; }
 
@@ -224,9 +245,15 @@ function syncHarmonyUI() {
   $('harmonyRange').disabled = !ok;
   $('harmonyValue').textContent = ok ? harmonyLabel(s.harmony || 0) : 'Off';
   $('harmonyField').classList.toggle('is-disabled', !ok);
-  // Example: the chord on the 6th note of the key (C major: A -> A C E).
+  const iv = harmonyIntervals();
+  $('voice1Select').value = String(iv[0]);
+  $('voice2Select').value = String(iv[1] || 0);
+  $('voice1Select').disabled = $('voice2Select').disabled = !ok;
+  // Example on the 6th note of the key (C major, 3rd + 5th: A -> A C E). Scale steps = interval - 1.
+  const steps = (n) => (n > 0 ? n - 1 : n + 1);
+  const example = [names[5], ...iv.map((n) => names[(((5 + steps(n)) % 7) + 7) % 7])].join(' ');
   $('harmonyHint').textContent = ok
-    ? `Adds the key's chord on each snapped note, e.g. ${names[5]} → ${names[5]} ${names[0]} ${names[2]}.`
+    ? `Adds notes from the key on each snapped note, e.g. ${names[5]} → ${example}.`
     : s.mode === 'key'
       ? 'Chords need a 7-note scale (major, minor or a mode).'
       : 'Choose "Nearest note in key" to add chords from the key.';
@@ -1061,6 +1088,7 @@ async function autotuneRecording() {
   const q = new URLSearchParams({
     sample_rate: R.sampleRate, mode: s.mode, tonic: s.tonic, scale: s.scale,
     harmony: harmonyAvailable() ? (s.harmony || 0) : 0,
+    harmony_intervals: harmonyIntervals().join(','),
     pitch_method: pitchMethod(),
     ...advancedParams(),
   });

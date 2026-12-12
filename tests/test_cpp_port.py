@@ -197,6 +197,16 @@ CASES = {
     "max_correction_small": (dict(max_correction=0.5), ["--max-correction", 0.5]),
     "b_minor": (dict(key=Key("B", "minor")), ["--key", "11:minor"]),
     "pitch_hold_150": (dict(pitch_hold_ms=150), ["--pitch-hold-ms", 150]),
+    # Harmony voices (Python harmony=, harmony_intervals=).
+    "harmony_triad": (dict(key=Key("C", "major"), harmony=0.5), ["--key", "0:major", "--harmony", 0.5]),
+    "harmony_sixth_and_third_below": (dict(key=Key("A", "minor"), harmony=0.6, harmony_intervals=(6, -3)),
+                                      ["--key", "9:minor", "--harmony", 0.6, "--harmony-intervals", "6,-3"]),
+    "harmony_four_voices_dorian": (dict(key=Key("D", "dorian"), harmony=0.3, harmony_intervals=(3, 5, 7, -8),
+                                        retune_ms=0),
+                                   ["--key", "2:dorian", "--harmony", 0.3, "--harmony-intervals", "3,5,7,-8",
+                                    "--retune-ms", 0]),
+    "harmony_breathy_octave": (dict(key=Key("D", "major"), harmony=0.5, harmony_intervals=(8,)),
+                               ["--key", "2:major", "--harmony", 0.5, "--harmony-intervals", 8], "breathy"),
 }
 SINGLE_SETTING = ["retune_slow", "release_long", "amount_40", "hysteresis_0", "hold_0", "note_window_0",
                   "note_jump_small", "max_correction_small", "b_minor", "no_pitch_hold", "pitch_hold_150"]
@@ -231,6 +241,8 @@ def assert_frames_match(rows, hist):
         np.nan_to_num(np.array([float(r["target_midi"]) for r in rows]), nan=-1),
         np.nan_to_num(np.array([h.target_midi for h in hist]), nan=-1))
     np.testing.assert_allclose([float(r["correction"]) for r in rows], [h.correction for h in hist], atol=1e-9)
+    # Harmony notes (root first; empty = none) every frame.
+    assert [tuple(int(n) for n in r["chord"].split()) for r in rows] == [tuple(h.chord) for h in hist]
 
 
 def read_frames(path):
@@ -251,6 +263,26 @@ def test_corrector_matches_python(tmp_path, case):
     assert len(cc_out) == len(x)
     np.testing.assert_allclose(cc_out, py_out, atol=1e-6)
     assert np.abs([h.correction for h in hist]).max() > 0.1  # the case actually corrected something
+
+
+@needs_tool
+def test_harmony_is_off_without_a_seven_note_key(tmp_path):
+    """Python refuses harmony with a 5-note key; the C++ (where the plugin's key can change at any
+    time) just leaves the voices silent."""
+    x = phrase()
+    py_out, _ = python_reference(x, key=Key("E", "minor_pentatonic"))
+    cc_out = run("correct", x, tmp_path, "--key", "4:minor_pentatonic", "--harmony", 0.5)
+    np.testing.assert_allclose(cc_out, py_out, atol=1e-6)
+
+
+@needs_tool
+def test_offline_harmony_rejects_bad_intervals(tmp_path):
+    src = tmp_path / "in.f32"
+    phrase()[:4096].astype("<f4").tofile(src)
+    for bad in ("1", "9", "3,5,6,7,8", "x"):
+        res = subprocess.run([str(TOOL), "correct", str(src), str(tmp_path / "o.f32"), "--harmony-intervals", bad],
+                             capture_output=True, text=True, timeout=60)
+        assert res.returncode != 0, bad
 
 
 @pytest.mark.parametrize("case", SINGLE_SETTING)
@@ -389,9 +421,21 @@ PLUGIN_CASES = {
     "no_pitch_hold": (["Pitch hold=0"], dict(pitch_hold_ms=0)),
     "pitch_hold_150": (["Pitch hold=150"], dict(pitch_hold_ms=150)),
     "breathy_long_hold": (["Pitch hold=700"], dict(pitch_hold_ms=700), "breathy"),
+    # Harmony: the level and the two voice pickers.
+    "harmony_triad": (["Snap to=Nearest note in key", "Key=C", "Scale=Major", "Harmony=50"],
+                      dict(key=Key("C", "major"), harmony=0.5)),
+    "harmony_sixth_third_below": (["Snap to=Nearest note in key", "Key=A", "Scale=Minor", "Harmony=60",
+                                   "Voice 1=6th above", "Voice 2=3rd below"],
+                                  dict(key=Key("A", "minor"), harmony=0.6, harmony_intervals=(6, -3))),
+    "harmony_octave_only": (["Snap to=Nearest note in key", "Key=D", "Scale=Major", "Harmony=40",
+                             "Voice 1=Octave above", "Voice 2=Off"],
+                            dict(key=Key("D", "major"), harmony=0.4, harmony_intervals=(8,))),
+    # Harmony needs a 7-note key: with a pentatonic one the plugin just doesn't add voices.
+    "harmony_ignored_pentatonic": (["Snap to=Nearest note in key", "Key=E", "Scale=Minor pentatonic", "Harmony=50"],
+                                   dict(key=Key("E", "minor_pentatonic"))),
 }
 SINGLE_KNOB = ["attack", "release", "amount", "stickiness", "note_window", "note_jump", "hold", "max_correction",
-               "no_pitch_hold", "pitch_hold_150", "b_minor_instant"]
+               "no_pitch_hold", "pitch_hold_150", "b_minor_instant", "harmony_triad"]
 
 
 def plugin_or_skip(fmt):

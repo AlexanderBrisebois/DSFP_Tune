@@ -11,7 +11,7 @@ POST /api/analyze[?pitch_method=yin|fft]
 POST /api/live/start        {"sample_rate": 48000, "pitch_method": "yin"} -> {"id": ...}; one HeldPitchStream per mic session
 POST /api/live/<id>         raw little-endian float32 mono samples -> pitch estimates
 POST /api/live/<id>/stop    forget the session
-POST /api/autotune?sample_rate=..&retune_ms=..&mode=..&tonic=..&scale=..&harmony=..&pitch_method=..
+POST /api/autotune?sample_rate=..&retune_ms=..&mode=..&tonic=..&scale=..&harmony=..&harmony_intervals=3,5&pitch_method=..
                             [&release_ms=..&amount=..&hysteresis=..&note_window_ms=..
                              &note_jump=..&hold_ms=..&max_correction=..]   (advanced; see ADVANCED_LIMITS)
                             raw little-endian float32 mono samples (a microphone recording)
@@ -130,7 +130,8 @@ def autotune_samples(samples: np.ndarray, sample_rate: int, settings: SnapSettin
 
     Returns ``(wav_bytes, summary)``. Mode ``chromatic`` snaps to the nearest semitone,
     ``key`` to the nearest note of ``settings.key``; ``off`` is rejected (nothing to do).
-    ``settings.harmony`` > 0 adds the key's triad on each snapped note; it applies only in
+    ``settings.harmony`` > 0 adds harmony voices (``settings.harmony_intervals``, default the key's
+    triad) on each snapped note; it applies only in
     ``key`` mode with a 7-note scale and is ignored otherwise. ``advanced`` takes the
     :class:`~dsfp_tune.correction.PitchCorrector` settings listed in ``ADVANCED_LIMITS``
     (release_ms, amount, hysteresis, note_window_ms, note_jump, hold_ms, max_correction).
@@ -157,6 +158,7 @@ def autotune_samples(samples: np.ndarray, sample_rate: int, settings: SnapSettin
     key = settings.key
     harmony = settings.harmony if key is not None and len(key.intervals) == 7 else 0.0
     result = correct_pitch(x, sample_rate, key=key, retune_ms=retune_ms, harmony=harmony,
+                           harmony_intervals=settings.harmony_intervals,
                            pitch_method=settings.pitch_method, f_min=F_MIN, f_max=min(F_MAX, sample_rate / 4),
                            **advanced)
     samples = result.samples
@@ -169,6 +171,7 @@ def autotune_samples(samples: np.ndarray, sample_rate: int, settings: SnapSettin
         "key": key.name if key is not None else None,
         "retune_ms": float(retune_ms),
         "harmony": float(harmony),
+        "harmony_intervals": list(settings.harmony_intervals),
         "pitch_method": settings.pitch_method,
         "advanced": {k: float(v) for k, v in advanced.items()},
         "duration": len(x) / sample_rate,
@@ -325,7 +328,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if "sample_rate" not in q:
             raise ValueError("sample_rate query parameter is required")
         saved = load_settings(self.settings_path).to_dict()
-        settings = SnapSettings.from_dict({k: q.get(k, saved[k]) for k in ("mode", "tonic", "scale", "harmony", "pitch_method")})
+        settings = SnapSettings.from_dict({k: q.get(k, saved[k]) for k in ("mode", "tonic", "scale", "harmony", "pitch_method",
+                                                                       "harmony_intervals")})
         raw = self._body()
         samples = np.frombuffer(raw[: len(raw) // 4 * 4], dtype="<f4")
         started = time.monotonic()

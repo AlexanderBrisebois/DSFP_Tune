@@ -39,6 +39,18 @@ juce::StringArray DSFPTuneProcessor::tonicNames() {
     return {"C", "C#/Db", "D", "D#/Eb", "E", "F", "F#/Gb", "G", "G#/Ab", "A", "A#/Bb", "B"};
 }
 
+const std::vector<int>& DSFPTuneProcessor::harmonyIntervalChoices() {
+    static const std::vector<int> choices = {2, 3, 4, 5, 6, 7, 8, -2, -3, -4, -5, -6, -7, -8};
+    return choices;
+}
+
+juce::String DSFPTuneProcessor::intervalName(int interval) {
+    const int n = std::abs(interval);
+    const juce::String word = n == 8 ? juce::String("Octave")
+                                     : juce::String(n) + (n == 2 ? "nd" : n == 3 ? "rd" : "th");
+    return word + (interval > 0 ? " above" : " below");
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout DSFPTuneProcessor::createLayout() {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
@@ -64,6 +76,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout DSFPTuneProcessor::createLay
     layout.add(floatParam("hold", "Hold", 0.0f, 300.0f, 1.0f, 60.0f, "ms"));
     layout.add(floatParam("pitchHold", "Pitch hold", 0.0f, 1000.0f, 10.0f, 300.0f, "ms"));
     layout.add(floatParam("maxCorrection", "Max correction", 50.0f, 1200.0f, 10.0f, 200.0f, "ct"));
+
+    // Harmony: extra voices on other notes of the key (only with a 7-note key).
+    layout.add(floatParam("harmony", "Harmony", 0.0f, 100.0f, 1.0f, 0.0f, "%"));
+    juce::StringArray intervals;
+    for (int n : harmonyIntervalChoices()) intervals.add(intervalName(n));
+    juce::StringArray withOff{"Off"};
+    withOff.addArray(intervals);
+    layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{"voice1", 1}, "Voice 1", intervals,
+                                                            intervals.indexOf("3rd above")));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{"voice2", 1}, "Voice 2", withOff,
+                                                            withOff.indexOf("5th above")));
     return layout;
 }
 
@@ -84,6 +107,9 @@ DSFPTuneProcessor::DSFPTuneProcessor()
     hold_ = apvts_.getRawParameterValue("hold");
     pitchHold_ = apvts_.getRawParameterValue("pitchHold");
     maxCorrection_ = apvts_.getRawParameterValue("maxCorrection");
+    harmony_ = apvts_.getRawParameterValue("harmony");
+    voice1_ = apvts_.getRawParameterValue("voice1");
+    voice2_ = apvts_.getRawParameterValue("voice2");
     displayTargetMidi.store(std::numeric_limits<float>::quiet_NaN());
 }
 
@@ -99,6 +125,12 @@ dsfp::CorrectorParams DSFPTuneProcessor::currentParams() const {
     p.pitchHoldMs = static_cast<double>(pitchHold_->load());
     p.maxCorrection = static_cast<double>(maxCorrection_->load()) / 100.0;
     p.allowed = allowedPitchClasses();
+    p.harmony = static_cast<double>(harmony_->load()) / 100.0;
+    const auto& iv = harmonyIntervalChoices();
+    const int last = static_cast<int>(iv.size()) - 1;
+    const int v1 = std::clamp(static_cast<int>(std::lround(voice1_->load())), 0, last);
+    const int v2 = std::clamp(static_cast<int>(std::lround(voice2_->load())), 0, last + 1);  // 0 = Off
+    p.harmonyIntervals = {iv[static_cast<size_t>(v1)], v2 == 0 ? 0 : iv[static_cast<size_t>(v2 - 1)], 0, 0};
     return p;
 }
 
@@ -115,6 +147,7 @@ void DSFPTuneProcessor::clearDisplay() {
     displayVoiced.store(false);
     displayTargetMidi.store(std::numeric_limits<float>::quiet_NaN());
     displayCorrection.store(0.0f);
+    displayChordSize.store(0);
 }
 
 void DSFPTuneProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
@@ -246,6 +279,9 @@ void DSFPTuneProcessor::process(juce::AudioBuffer<float>& buffer, bool bypassed)
     displayVoiced.store(st.voiced);
     displayTargetMidi.store(static_cast<float>(st.targetMidi));
     displayCorrection.store(static_cast<float>(st.correction));
+    const int voices = std::clamp(st.chordSize - 1, 0, static_cast<int>(displayChord.size()));
+    for (int i = 0; i < voices; ++i) displayChord[static_cast<size_t>(i)].store(st.chord[static_cast<size_t>(i + 1)]);
+    displayChordSize.store(voices);
 }
 
 juce::AudioProcessorEditor* DSFPTuneProcessor::createEditor() { return new DSFPTuneEditor(*this); }
