@@ -12,7 +12,17 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(DSFP_BUILD_PLUGIN "Build the AU / VST3 / Standalone plugin (needs JUCE)" ON)
-option(DSFP_INSTALL_PLUGIN "Copy the built AU / VST3 into ~/Library/Audio/Plug-Ins" ON)
+# macOS: ~/Library/Audio/Plug-Ins. Windows: C:/Program Files/Common Files/VST3 needs an admin prompt,
+# so it's off there by default (copy the .vst3 yourself, see README).
+if(APPLE)
+    option(DSFP_INSTALL_PLUGIN "Copy the built plugins into the system plugin folders" ON)
+else()
+    option(DSFP_INSTALL_PLUGIN "Copy the built plugins into the system plugin folders" OFF)
+endif()
+
+# Windows: link the C++ runtime statically, so the plugin runs on PCs without the Visual C++
+# Redistributable installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # ---------------------------------------------------------------------------
 # Core DSP: plain C++17, no dependencies. Port of the Python package (see README).
@@ -49,13 +59,20 @@ else()
     FetchContent_MakeAvailable(juce)
 endif()
 
+# Audio Units exist only on macOS; Windows (Ableton, FL Studio, Reaper, ...) uses the VST3.
+if(APPLE)
+    set(DSFP_FORMATS AU VST3 Standalone)
+else()
+    set(DSFP_FORMATS VST3 Standalone)
+endif()
+
 juce_add_plugin(DSFPTune
     PRODUCT_NAME "DSFP Tune"
     COMPANY_NAME "DSFP"
     BUNDLE_ID "com.dsfp.tune"
     PLUGIN_MANUFACTURER_CODE Dsfp
     PLUGIN_CODE Dstn
-    FORMATS AU VST3 Standalone
+    FORMATS ${DSFP_FORMATS}
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -84,7 +101,7 @@ juce_add_console_app(dsfp_plugin_host PRODUCT_NAME "dsfp_plugin_host")
 target_sources(dsfp_plugin_host PRIVATE src/tools/plugin_host.cpp)
 target_compile_definitions(dsfp_plugin_host PRIVATE
     JUCE_PLUGINHOST_VST3=1
-    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0)
 target_link_libraries(dsfp_plugin_host

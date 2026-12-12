@@ -6,12 +6,16 @@
 
 namespace dsfp {
 
+namespace {
+constexpr double kPi = 3.14159265358979323846;  // M_PI is not standard (MSVC lacks it)
+}
+
 Fft::Fft(int size) : n_(size) {
     if (size < 2 || (size & (size - 1)) != 0)
         throw std::invalid_argument("FFT size must be a power of two >= 2");
     twiddle_.resize(static_cast<size_t>(n_ / 2));
     for (int k = 0; k < n_ / 2; ++k)
-        twiddle_[static_cast<size_t>(k)] = std::polar(1.0, -2.0 * M_PI * k / n_);
+        twiddle_[static_cast<size_t>(k)] = std::polar(1.0, -2.0 * kPi * k / n_);
     int bits = 0;
     while ((1 << bits) < n_) ++bits;
     bitrev_.resize(static_cast<size_t>(n_));

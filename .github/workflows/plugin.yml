@@ -1,0 +1,93 @@
+# Builds the DSFP Tune plugin for Windows (VST3, for Ableton etc.) and macOS (universal AU + VST3),
+# tests each build against the Python reference (tests/test_cpp_port.py), and uploads zips you can
+# download from the run's "Artifacts" section (Actions tab on GitHub).
+name: Plugin builds
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cpp/**"
+      - "dsfp_tune/**"
+      - "tests/test_cpp_port.py"
+      - ".github/workflows/plugin.yml"
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python packages
+        run: python -m pip install -r requirements.txt ninja
+      - uses: ilammy/msvc-dev-cmd@v1  # 64-bit MSVC compiler for Ninja
+
+      - name: Build the DSP test tool
+        run: |
+          cmake -S cpp -B cpp/build/core -G Ninja -DCMAKE_BUILD_TYPE=Release -DDSFP_BUILD_PLUGIN=OFF
+          cmake --build cpp/build/core
+      - name: Build the plugin (VST3 + Standalone) and the test host
+        run: |
+          cmake -S cpp -B cpp/build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/build/cmake --target DSFPTune_VST3 DSFPTune_Standalone dsfp_plugin_host
+      - name: Test against the Python reference (the built VST3 included)
+        run: python -m pytest tests/test_cpp_port.py -q -rs
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "dist/DSFP Tune"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -Recurse "cpp/build/cmake/DSFPTune_artefacts/Release/VST3/DSFP Tune.vst3" $out
+          Copy-Item "cpp/build/cmake/DSFPTune_artefacts/Release/Standalone/DSFP Tune.exe" $out
+          Copy-Item "cpp/packaging/INSTALL-Windows.txt" $out
+          Compress-Archive -Path $out -DestinationPath "dist/DSFP-Tune-Windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DSFP-Tune-Windows
+          path: dist/DSFP-Tune-Windows.zip
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python packages
+        run: python -m pip install -r requirements.txt ninja
+
+      - name: Build the DSP test tool
+        run: |
+          cmake -S cpp -B cpp/build/core -G Ninja -DCMAKE_BUILD_TYPE=Release -DDSFP_BUILD_PLUGIN=OFF
+          cmake --build cpp/build/core
+      - name: Build the plugin (universal AU + VST3 + Standalone) and the test host
+        run: |
+          cmake -S cpp -B cpp/build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DDSFP_INSTALL_PLUGIN=ON
+          cmake --build cpp/build/cmake --target DSFPTune_AU DSFPTune_VST3 DSFPTune_Standalone dsfp_plugin_host
+      - name: Validate the Audio Unit
+        run: |
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx Dstn Dsfp
+      - name: Test against the Python reference (the built AU and VST3 included)
+        run: python -m pytest tests/test_cpp_port.py -q -rs
+
+      - name: Package
+        run: |
+          out="dist/DSFP Tune"
+          mkdir -p "$out"
+          a=cpp/build/cmake/DSFPTune_artefacts/Release
+          cp -R "$a/AU/DSFP Tune.component" "$a/VST3/DSFP Tune.vst3" "$out/"
+          cp cpp/packaging/INSTALL-macOS.txt "$out/"
+          lipo -info "$out/DSFP Tune.component/Contents/MacOS/DSFP Tune"
+          ditto -c -k --keepParent "$out" dist/DSFP-Tune-macOS.zip  # keeps permissions and signatures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DSFP-Tune-macOS
+          path: dist/DSFP-Tune-macOS.zip

@@ -19,7 +19,36 @@ cpp/
     plugin_host.cpp     loads the *built* AU/VST3 and renders audio through it (tests)
 ```
 
-## Build
+## Download (Windows and Mac)
+
+Every push to `main` that touches the C++ builds the plugin on GitHub (`.github/workflows/plugin.yml`), runs
+`tests/test_cpp_port.py` against each build, and uploads two zips: open the repository's **Actions** tab →
+**Plugin builds** → the latest green run → **Artifacts**:
+
+- **DSFP-Tune-Windows**: `DSFP Tune.vst3` (Ableton Live, FL Studio, Reaper, Cubase, ...), the Standalone `.exe`,
+  and `INSTALL-Windows.txt` (copy the `.vst3` folder to `C:\Program Files\Common Files\VST3`; in Ableton turn
+  on *Use VST3 Plug-in System Folders* and Rescan). 64-bit Windows 10/11; no Visual C++ runtime needed.
+- **DSFP-Tune-macOS**: universal (Apple Silicon + Intel) `DSFP Tune.component` and `DSFP Tune.vst3`, with
+  `INSTALL-macOS.txt`.
+
+The same instructions are in [cpp/packaging/](packaging/). To build a new one by hand: Actions → Plugin builds →
+*Run workflow*, or `gh workflow run plugin.yml`.
+
+## Build on Windows
+
+Visual Studio 2022 (or its Build Tools) with the C++ workload, CMake ≥ 3.22 and Ninja, in an
+"x64 Native Tools Command Prompt":
+
+```bat
+cmake -S cpp -B cpp/build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build cpp/build/cmake --target DSFPTune_VST3 DSFPTune_Standalone
+```
+
+The plugin is `cpp\build\cmake\DSFPTune_artefacts\Release\VST3\DSFP Tune.vst3`. There are no Audio Units on
+Windows, and the build doesn't install it (that needs administrator rights): copy it as described above, or
+configure with `-DDSFP_INSTALL_PLUGIN=ON` from an administrator prompt.
+
+## Build on macOS
 
 Needs Apple's command-line tools (`xcode-select --install`), CMake ≥ 3.22 and Ninja (`brew install cmake ninja`);
 full Xcode is not required. JUCE 8.0.4 is used from `cpp/build/JUCE` if present, otherwise CMake downloads it.
@@ -34,6 +63,8 @@ folders (add `-DDSFP_INSTALL_PLUGIN=OFF` to the first command to skip that):
 
 - `~/Library/Audio/Plug-Ins/Components/DSFP Tune.component` (AU: GarageBand, Logic)
 - `~/Library/Audio/Plug-Ins/VST3/DSFP Tune.vst3`
+
+Add `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"` for a universal build that also runs on Intel Macs.
 
 The Standalone app is at `cpp/build/cmake/DSFPTune_artefacts/Release/Standalone/DSFP Tune.app`.
 

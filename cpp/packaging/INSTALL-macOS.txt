@@ -1,0 +1,20 @@
+DSFP Tune for macOS (Audio Unit: GarageBand, Logic, Ableton; VST3: Ableton, Reaper, ...)
+=====================================================================================
+
+Universal build: Apple Silicon and Intel Macs, macOS 11 or newer.
+
+Install
+-------
+1. Unzip.
+2. Copy "DSFP Tune.component" into  ~/Library/Audio/Plug-Ins/Components
+   and   "DSFP Tune.vst3"      into  ~/Library/Audio/Plug-Ins/VST3
+   (In Finder: Go > Go to Folder..., paste the path.)
+3. The plugin isn't signed with an Apple Developer ID, so remove the download block and refresh
+   the plugin list (Terminal):
+       xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"DSFP Tune.component" ~/Library/Audio/Plug-Ins/VST3/"DSFP Tune.vst3"
+       killall -9 AudioComponentRegistrar
+4. Quit and reopen your DAW.
+
+GarageBand: select the track > B (Smart Controls) > Plug-ins > empty slot > Audio Units > DSFP > DSFP Tune.
+Ableton Live: Settings > Plug-Ins > turn on "Use Audio Units" or "Use VST3 Plug-in System Folders" > Rescan;
+then Browser > Plug-Ins > DSFP Tune.

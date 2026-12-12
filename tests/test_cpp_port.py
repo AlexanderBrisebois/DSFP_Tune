@@ -28,12 +28,13 @@ from dsfp_tune.theory import Key
 
 ROOT = Path(__file__).resolve().parents[1]
 SR = 44100
+EXE = ".exe" if os.name == "nt" else ""  # Windows builds (see .github/workflows/plugin.yml)
 
 
 def _find_tool():
     env = os.environ.get("DSFP_OFFLINE")
     candidates = [Path(env)] if env else []
-    candidates += [ROOT / "cpp/build/core/dsfp_offline", ROOT / "cpp/build/cmake/dsfp_offline"]
+    candidates += [ROOT / f"cpp/build/core/dsfp_offline{EXE}", ROOT / f"cpp/build/cmake/dsfp_offline{EXE}"]
     return next((p for p in candidates if p.is_file()), None)
 
 
@@ -385,7 +386,7 @@ def test_breathy_signal_exercises_the_pitch_hold():
 # --- the built plugin binaries (AU / VST3), loaded by a real plugin host --------------------------------
 
 BUILD = ROOT / "cpp/build/cmake"
-HOST = BUILD / "dsfp_plugin_host_artefacts/Release/dsfp_plugin_host"
+HOST = BUILD / f"dsfp_plugin_host_artefacts/Release/dsfp_plugin_host{EXE}"
 PLUGINS = {
     "vst3": BUILD / "DSFPTune_artefacts/Release/VST3/DSFP Tune.vst3",
     "au": BUILD / "DSFPTune_artefacts/Release/AU/DSFP Tune.component",

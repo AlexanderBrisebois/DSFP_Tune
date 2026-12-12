@@ -1,0 +1,31 @@
+DSFP Tune for Windows (VST3: Ableton Live, FL Studio, Reaper, Cubase, Studio One, ...)
+===================================================================================
+
+Needs 64-bit Windows 10 or 11. Ableton Live 10.1 or newer (VST3 support).
+
+Install
+-------
+1. Right-click the downloaded zip > Properties > tick "Unblock" (if shown) > OK, then extract it.
+2. Copy the folder "DSFP Tune.vst3" into:
+       C:\Program Files\Common Files\VST3
+   (Windows asks for administrator permission; click Continue.)
+
+Ableton Live
+------------
+3. Options > Preferences > Plug-Ins:
+     - turn on "Use VST3 Plug-in System Folders"
+     - click "Rescan" (hold Alt while clicking for a full rescan if it doesn't show up)
+4. In the Browser on the left: Plug-Ins > VST3 > DSFP > DSFP Tune.
+   Drag it onto your vocal track (an Audio track).
+5. Click the wrench icon on the device to open the DSFP Tune window.
+   For a key: Snap to > "Nearest note in key", then pick Key and Scale.
+   For harmony: also raise Harmony and choose Voice 1 / Voice 2.
+
+Ableton compensates for the plugin's delay (about 23 ms) automatically during playback.
+While recording with monitoring on you will hear that delay; for tracking, monitor dry and
+add the plugin afterwards.
+
+Standalone app
+--------------
+"DSFP Tune.exe" runs without a DAW (microphone in, headphones out; choose devices under
+Options). Windows SmartScreen may warn because the app isn't signed: More info > Run anyway.
