@@ -21,9 +21,12 @@ cpp/
 
 ## Download (Windows and Mac)
 
-Every push to `main` that touches the C++ builds the plugin on GitHub (`.github/workflows/plugin.yml`), runs
-`tests/test_cpp_port.py` against each build, and uploads two zips: open the repository's **Actions** tab →
-**Plugin builds** → the latest green run → **Artifacts**:
+**Latest release: https://github.com/AlexanderBrisebois/DSFP_Tune/releases/latest** (no GitHub account needed).
+
+Every push to `main` that touches the C++ also builds the plugin on GitHub (`.github/workflows/plugin.yml`), runs
+`tests/test_cpp_port.py` against each build, and uploads the same two zips to that run (**Actions** tab →
+**Plugin builds** → a green run → **Artifacts**; signed-in GitHub users only, kept 90 days). To publish a
+tested build as a release: `gh release create vX.Y.Z <zips>` with the zips from `gh run download <run-id>`.
 
 - **DSFP-Tune-Windows**: `DSFP Tune.vst3` (Ableton Live, FL Studio, Reaper, Cubase, ...), the Standalone `.exe`,
   and `INSTALL-Windows.txt` (copy the `.vst3` folder to `C:\Program Files\Common Files\VST3`; in Ableton turn

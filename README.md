@@ -106,8 +106,8 @@ DSFP_Tune/
 ## Audio plugin (GarageBand / DAWs)
 
 `cpp/` builds **DSFP Tune** as an Audio Unit (GarageBand, Logic), a VST3 (Ableton and most other DAWs, on Mac
-and Windows) and a Standalone app. Ready-made Windows and Mac downloads come from GitHub Actions (repository →
-**Actions** → **Plugin builds** → latest run → **Artifacts**; see [cpp/README.md](cpp/README.md#download-windows-and-mac)).
+and Windows) and a Standalone app. Ready-made Windows and Mac downloads: **[Releases](https://github.com/AlexanderBrisebois/DSFP_Tune/releases/latest)**
+(see [cpp/README.md](cpp/README.md#download-windows-and-mac)).
 It's a C++ port of the same YIN → snap → retune → phase-vocoder pipeline, with the same knobs, and it's tested to
 match the Python version to floating-point rounding. Build and use it as described in [cpp/README.md](cpp/README.md):
 
