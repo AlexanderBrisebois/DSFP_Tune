@@ -10,7 +10,11 @@
 //       frames csv: f0,voiced,target_midi,correction (one row per pitch estimate)
 //       options: --retune-ms --release-ms --amount --hysteresis --hold-ms --pitch-hold-ms
 //                --note-window-ms --note-jump --max-correction --key "<tonic 0-11>:<scale id>"
-//                --n-fft --overlap --hop
+//                --n-fft --overlap --hop --decimate (YIN on a downsampled copy, as the plugin at 88.2 kHz+)
+//       --switch-at <sample> --then-<option> <value> ...: change those options (on top of the
+//       others) from that input sample on, like a knob turned during playback
+//   Unknown options are an error.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -44,19 +48,50 @@ void saveF32(const std::string& path, const std::vector<double>& x) {
     f.write(reinterpret_cast<const char*>(tmp.data()), static_cast<std::streamsize>(tmp.size() * sizeof(float)));
 }
 
-std::map<std::string, std::string> parseOptions(int argc, char** argv, int start) {
-    std::map<std::string, std::string> opts;
+using Options = std::map<std::string, std::string>;
+
+const std::vector<std::string> kParamOptions = {"retune-ms", "release-ms", "amount", "hysteresis", "hold-ms",
+                                                "pitch-hold-ms", "note-window-ms", "note-jump", "max-correction", "key"};
+
+std::vector<std::string> allowedOptions(const std::string& mode) {
+    if (mode == "yin") return {"sr", "hop", "f-min", "f-max"};
+    if (mode == "shift") return {"sr", "ratio", "n-fft", "overlap"};
+    std::vector<std::string> o = {"sr", "frames", "block", "n-fft", "overlap", "hop", "f-min", "f-max", "decimate",
+                                  "switch-at"};
+    for (const auto& k : kParamOptions) {
+        o.push_back(k);
+        o.push_back("then-" + k);
+    }
+    return o;
+}
+
+Options parseOptions(int argc, char** argv, int start, const std::string& mode) {
+    const auto allowed = allowedOptions(mode);
+    Options opts;
     for (int i = start; i < argc; ++i) {
         std::string a = argv[i];
         if (a.rfind("--", 0) != 0 || i + 1 >= argc) throw std::runtime_error("bad option " + a);
-        opts[a.substr(2)] = argv[++i];
+        const auto name = a.substr(2);
+        if (std::find(allowed.begin(), allowed.end(), name) == allowed.end())
+            throw std::runtime_error("unknown option " + a + " for mode " + mode);
+        opts[name] = argv[++i];
     }
     return opts;
 }
 
-double num(const std::map<std::string, std::string>& o, const std::string& k, double def) {
+double num(const Options& o, const std::string& k, double def) {
     auto it = o.find(k);
-    return it == o.end() ? def : std::stod(it->second);
+    if (it == o.end()) return def;
+    size_t used = 0;
+    const double v = std::stod(it->second, &used);
+    if (used != it->second.size() || !std::isfinite(v)) throw std::runtime_error("bad number for --" + k);
+    return v;
+}
+
+int positiveInt(const Options& o, const std::string& k, int def) {
+    const double v = num(o, k, def);
+    if (v < 1 || v != std::floor(v) || v > 1e9) throw std::runtime_error("--" + k + " must be a positive integer");
+    return static_cast<int>(v);
 }
 
 struct FrameLog {
@@ -64,9 +99,9 @@ struct FrameLog {
     static void cb(void* ctx, const dsfp::CorrectorStatus& s) { static_cast<FrameLog*>(ctx)->rows.push_back(s); }
 };
 
-int runYin(const std::vector<double>& x, const std::string& csv, const std::map<std::string, std::string>& o) {
+int runYin(const std::vector<double>& x, const std::string& csv, const Options& o) {
     const double sr = num(o, "sr", 44100);
-    const int hop = static_cast<int>(num(o, "hop", 256));
+    const int hop = positiveInt(o, "hop", 256);
     dsfp::Yin yin(sr, num(o, "f-min", 70), num(o, "f-max", 1000));
     const int n = yin.frameLength();
     const long len = static_cast<long>(x.size());
@@ -83,48 +118,65 @@ int runYin(const std::vector<double>& x, const std::string& csv, const std::map<
     return 0;
 }
 
-int runShift(const std::vector<double>& x, const std::string& out, const std::map<std::string, std::string>& o) {
-    saveF32(out, dsfp::freqShift(x, num(o, "ratio", 1.0), static_cast<int>(num(o, "n-fft", 2048)),
-                                 static_cast<int>(num(o, "overlap", 4))));
+int runShift(const std::vector<double>& x, const std::string& out, const Options& o) {
+    saveF32(out, dsfp::freqShift(x, num(o, "ratio", 1.0), positiveInt(o, "n-fft", 2048), positiveInt(o, "overlap", 4)));
     return 0;
 }
 
-int runCorrect(const std::vector<double>& x, const std::string& out, const std::map<std::string, std::string>& o) {
-    const double sr = num(o, "sr", 44100);
-    dsfp::PitchCorrector pc(sr, static_cast<int>(num(o, "n-fft", 2048)), static_cast<int>(num(o, "overlap", 4)),
-                            static_cast<int>(num(o, "hop", 256)), num(o, "f-min", 70), num(o, "f-max", 1000));
-    dsfp::CorrectorParams p;
-    p.retuneMs = num(o, "retune-ms", 25);
-    p.releaseMs = num(o, "release-ms", p.retuneMs);
-    p.amount = num(o, "amount", 1);
-    p.hysteresis = num(o, "hysteresis", 0.15);
-    p.holdMs = num(o, "hold-ms", 60);
-    p.pitchHoldMs = num(o, "pitch-hold-ms", 300);
-    p.noteWindowMs = num(o, "note-window-ms", 120);
-    p.noteJump = num(o, "note-jump", 0.75);
-    p.maxCorrection = num(o, "max-correction", 2);
-    if (auto it = o.find("key"); it != o.end()) {
+// Corrector settings from the options named `prefix + name`, starting from `p`.
+dsfp::CorrectorParams readParams(const Options& o, const std::string& prefix, dsfp::CorrectorParams p) {
+    p.retuneMs = num(o, prefix + "retune-ms", p.retuneMs);
+    p.releaseMs = num(o, prefix + "release-ms", prefix.empty() ? p.retuneMs : p.releaseMs);  // Python default
+    p.amount = num(o, prefix + "amount", p.amount);
+    p.hysteresis = num(o, prefix + "hysteresis", p.hysteresis);
+    p.holdMs = num(o, prefix + "hold-ms", p.holdMs);
+    p.pitchHoldMs = num(o, prefix + "pitch-hold-ms", p.pitchHoldMs);
+    p.noteWindowMs = num(o, prefix + "note-window-ms", p.noteWindowMs);
+    p.noteJump = num(o, prefix + "note-jump", p.noteJump);
+    p.maxCorrection = num(o, prefix + "max-correction", p.maxCorrection);
+    if (auto it = o.find(prefix + "key"); it != o.end()) {
         const auto colon = it->second.find(':');
+        if (colon == std::string::npos) throw std::runtime_error("--key must look like 9:minor");
         const int tonic = std::stoi(it->second.substr(0, colon));
         const std::string scale = it->second.substr(colon + 1);
         int idx = -1;
         for (size_t i = 0; i < dsfp::scales().size(); ++i)
             if (scale == dsfp::scales()[i].id) idx = static_cast<int>(i);
-        if (idx < 0) throw std::runtime_error("unknown scale " + scale);
-        p.allowed = dsfp::keyPitchClasses(tonic, idx);
+        if (scale == "chromatic") {
+            p.allowed = dsfp::chromaticPitchClasses();
+        } else {
+            if (idx < 0) throw std::runtime_error("unknown scale " + scale);
+            p.allowed = dsfp::keyPitchClasses(tonic, idx);
+        }
     }
+    return p;
+}
+
+int runCorrect(const std::vector<double>& x, const std::string& out, const Options& o) {
+    const double sr = num(o, "sr", 44100);
+    dsfp::PitchCorrector pc(sr, positiveInt(o, "n-fft", 2048), positiveInt(o, "overlap", 4), positiveInt(o, "hop", 256),
+                            num(o, "f-min", 70), num(o, "f-max", 1000), 0.1, 1000.0, positiveInt(o, "decimate", 1));
+    const dsfp::CorrectorParams p = readParams(o, "", dsfp::CorrectorParams{});
     pc.setParams(p);
     FrameLog log;
     pc.setEstimateCallback(&FrameLog::cb, &log);
 
     const int lat = pc.latency();
-    const int block = static_cast<int>(num(o, "block", 512));
+    const size_t block = static_cast<size_t>(positiveInt(o, "block", 512));
+    // Like a plugin host: setParams before every block (it must not disturb the state), and from
+    // --switch-at on with the --then-* settings applied too.
+    const bool switching = o.count("switch-at") > 0;
+    const size_t switchAt = switching ? static_cast<size_t>(num(o, "switch-at", 0)) : 0;
+    const dsfp::CorrectorParams later = readParams(o, "then-", p);
     std::vector<double> in(x);
     in.resize(x.size() + static_cast<size_t>(lat), 0.0);
     std::vector<double> y(in.size());
-    for (size_t pos = 0; pos < in.size(); pos += static_cast<size_t>(block)) {
-        const int n = static_cast<int>(std::min(in.size() - pos, static_cast<size_t>(block)));
-        pc.process(in.data() + pos, y.data() + pos, n);
+    for (size_t pos = 0; pos < in.size();) {
+        size_t n = std::min(in.size() - pos, block);
+        if (switching && pos < switchAt) n = std::min(n, switchAt - pos);  // a block boundary at the switch
+        pc.setParams(switching && pos >= switchAt ? later : p);
+        pc.process(in.data() + pos, y.data() + pos, static_cast<int>(n));
+        pos += n;
     }
     saveF32(out, std::vector<double>(y.begin() + lat, y.begin() + lat + static_cast<long>(x.size())));
 
@@ -149,7 +201,11 @@ int main(int argc, char** argv) {
     try {
         const std::string mode = argv[1];
         const auto x = loadF32(argv[2]);
-        const auto opts = parseOptions(argc, argv, 4);
+        if (mode != "yin" && mode != "shift" && mode != "correct") {
+            std::cerr << "unknown mode " << mode << "\n";
+            return 2;
+        }
+        const auto opts = parseOptions(argc, argv, 4, mode);
         if (mode == "yin") return runYin(x, argv[3], opts);
         if (mode == "shift") return runShift(x, argv[3], opts);
         if (mode == "correct") return runCorrect(x, argv[3], opts);

@@ -239,7 +239,8 @@ class PitchCorrector:
         return self.shifter.latency
 
     def _update(self, est: PitchEstimate) -> None:
-        if est.voiced:
+        # Defensive: a pitch that can't be a note (<= 0, NaN, Inf) counts as no pitch.
+        if est.voiced and est.f0 > 0 and math.isfinite(est.f0):
             midi = float(freq_to_midi(est.f0, self.a4))
             cur = self.snapper.current
             if cur is not None and abs(midi - cur) > self._note_jump:
@@ -265,6 +266,8 @@ class PitchCorrector:
         # Attack while pulling toward a note; release while letting go (nothing to correct).
         alpha = self._alpha if desired != 0.0 else self._alpha_release
         self.correction += alpha * (desired - self.correction)
+        if not math.isfinite(self.correction):  # never let a bad value stick
+            self.correction = 0.0
         if desired == 0.0 and abs(self.correction) < 0.005:  # < 0.5 cent: bypass exactly
             self.correction = 0.0
         self.ratio = 2.0 ** (self.correction / 12.0)

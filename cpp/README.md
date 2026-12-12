@@ -53,9 +53,16 @@ auval -v aufx Dstn Dsfp
 If it doesn't appear: run the `auval` command above, then restart the Mac's AU registry with
 `killall -9 AudioComponentRegistrar` and reopen GarageBand.
 
-**Latency:** the plugin reports its delay (1023 samples ≈ 23 ms at 44.1 kHz, 21 ms at 48 kHz) so GarageBand lines up playback.
-While *recording* with monitoring on you'll hear that delay plus the audio buffer; for tracking, monitor dry and
-add the plugin afterwards.
+**Latency:** the plugin reports its delay (1023 samples ≈ 23 ms at 44.1 kHz, 21 ms at 48 kHz, 2047 samples at
+88.2/96 kHz) so GarageBand lines up playback. While *recording* with monitoring on you'll hear that delay plus the
+audio buffer; for tracking, monitor dry and add the plugin afterwards.
+
+**Bypass** (the host's bypass button) plays the dry input delayed by the same latency, so nothing jumps in time,
+and keeps tracking the pitch so switching back on doesn't start from cold.
+
+**Sample rates:** at 88.2 kHz and above, pitch detection runs on a low-passed copy downsampled to 44.1/48 kHz
+(same CPU as at 48 kHz); the shifter still runs at the full rate. Rates below about 300 Hz aren't supported:
+the plugin then passes audio through and the readout says so.
 
 ## Controls
 
@@ -75,14 +82,22 @@ Same settings as the dashboard's Correction card and the `tune.py autotune` opti
 | Pitch hold | `pitch_hold_ms` | 300 ms |
 
 Stereo tracks are summed to mono for pitch detection and correction, and the result goes to both channels.
+Non-finite input samples (NaN/Inf from a broken plugin earlier in the chain) are treated as silence.
 Not in the plugin yet: chord harmony (`--harmony`) and the FFT-peak pitch detector (`--pitch fft`).
 
 ## Tests
 
 `tests/test_cpp_port.py` (run with `pytest`) compares the C++ DSP against the Python reference on the same audio:
 YIN pitch tracks, the shifter, and the whole corrector (per-frame targets and corrections plus the output). They
-agree to floating-point rounding (pitch ~1e-16 relative; audio differs only by float32 rounding). It also runs the
-built AU and VST3 through `dsfp_plugin_host` when they exist. The tests are skipped if the C++ hasn't been built.
+agree to floating-point rounding (pitch ~1e-16 relative; audio differs only by float32 rounding). Each setting is
+also tested on its own (and checked to change the result), as is changing settings mid-stream (`--switch-at`).
+
+It also renders audio through the built AU and VST3 with `dsfp_plugin_host`: every knob, key/scale, stereo input,
+host bypass (dry and latency-aligned), and 96 kHz (decimated pitch tracking). The host checks the value the plugin
+reports for each parameter it sets, so a misspelt value fails instead of testing the default. AU hosts load the
+*installed* component, not the build folder, so the AU tests are skipped when the installed copy isn't this build.
+
+Offline-tool tests are skipped if `dsfp_offline` hasn't been built; plugin tests if the plugin hasn't.
 
 ## License note
 

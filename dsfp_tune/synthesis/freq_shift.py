@@ -92,7 +92,9 @@ class FrequencyShifter:
 
         # Analysis: true frequency of each bin (in bins) from its phase advance since last frame.
         dphi = phase - self._last_phase
-        self._last_phase = phase
+        # A NaN/Inf input sample makes this frame's phases non-finite. Don't carry that into later
+        # frames, or the output would stay NaN for the rest of the note (it then lasts one frame).
+        self._last_phase = np.where(np.isfinite(phase), phase, 0.0)
         dev = dphi - self._rad_per_bin * self._k
         dev -= _TWO_PI * np.round(dev / _TWO_PI)  # wrap to [-pi, pi]
         true_bin = self._k + dev / self._rad_per_bin
@@ -111,6 +113,7 @@ class FrequencyShifter:
             syn_bin = np.where(syn_mag > 0, weighted / np.maximum(syn_mag, 1e-30), self._k)
             # Synthesis: advance each output bin's phase at its (shifted) true frequency.
             self._sum_phase = np.mod(self._sum_phase + self._rad_per_bin * syn_bin, _TWO_PI)
+        self._sum_phase = np.where(np.isfinite(self._sum_phase), self._sum_phase, 0.0)
 
         frame = np.fft.irfft(syn_mag * np.exp(1j * self._sum_phase), self.n_fft)
         self._acc += frame * self.window / self._ola_norm

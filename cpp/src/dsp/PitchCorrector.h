@@ -71,11 +71,36 @@ private:
     int current_ = 0;
 };
 
+// 4th-order Butterworth low-pass (two biquads), the anti-alias filter before YIN decimation.
+class LowPass4 {
+public:
+    void design(double sampleRate, double cutoff);
+    double process(double x);
+    void reset();
+
+private:
+    struct Biquad {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    };
+    std::array<Biquad, 2> s_{};
+};
+
 class PitchCorrector {
 public:
-    // fMax is clamped to sampleRate/4. maxNoteWindowMs bounds noteWindowMs (sets a buffer size).
+    // fMax is clamped to the YIN rate / 4. maxNoteWindowMs bounds noteWindowMs (sets a buffer size).
+    // decimation > 1 runs YIN on a low-passed, downsampled copy of the input (sampleRate /
+    // decimation), so high sample rates cost about the same CPU as 44.1/48 kHz; `hop` (in input
+    // samples) must then be a multiple of it. Throws std::invalid_argument on bad settings.
     PitchCorrector(double sampleRate, int nFft = 2048, int overlap = 4, int hop = 256, double fMin = 70.0,
-                   double fMax = 1000.0, double threshold = 0.1, double maxNoteWindowMs = 1000.0);
+                   double fMax = 1000.0, double threshold = 0.1, double maxNoteWindowMs = 1000.0,
+                   int decimation = 1);
+
+    // Plugin settings for a host sample rate: decimation (a power of two keeping YIN at >= 44.1 kHz),
+    // shifter frame (1024 * decimation, ~23 ms) and pitch hop (256 * decimation, ~5.8 ms).
+    struct RateSettings {
+        int decimation, nFft, hop;
+    };
+    static RateSettings settingsForRate(double sampleRate);
 
     void setParams(const CorrectorParams& p);
     const CorrectorParams& params() const { return params_; }
@@ -98,6 +123,9 @@ private:
 
     double sampleRate_;
     int hop_;
+    int decimation_, decimCount_ = 0;
+    double hopSumSq_ = 0.0;  // input energy since the last estimate (decimated mode)
+    LowPass4 antiAlias_;
     YinStream yin_;
     PitchHold pitchHold_;
     FrequencyShifter shifter_;

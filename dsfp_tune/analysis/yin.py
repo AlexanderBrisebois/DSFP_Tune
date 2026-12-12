@@ -156,16 +156,19 @@ def absolute_threshold(cmnd: np.ndarray, tau_min: int, threshold: float) -> tupl
 def parabolic_interpolation(y: np.ndarray, i: int) -> tuple[float, float]:
     """Step 4: refine a minimum at integer index ``i`` by fitting a parabola to ``y[i-1:i+2]``.
 
-    Returns ``(x_min, y_min)``. At the array edges, or if the points are collinear,
+    Returns ``(x_min, y_min)``. At the array edges, or if ``y[i]`` is not a local minimum,
     returns the integer position unchanged.
     """
     if i <= 0 or i >= len(y) - 1:
         return float(i), float(y[i])
     a, b, c = y[i - 1], y[i], y[i + 1]
     denom = a - 2.0 * b + c
-    if denom <= 0:  # flat or not a minimum: no refinement
+    # Only refine a true local minimum (then the shift is within [-0.5, 0.5]). The first dip can
+    # start below tau_min, so y[i] may sit on a slope, where the parabola's vertex can be far away
+    # (even at a lag <= 0, i.e. a negative or infinite f0).
+    if denom <= 0 or b > a or b > c:
         return float(i), float(b)
-    shift = 0.5 * (a - c) / denom  # always within (-0.5, 0.5) for a true local minimum
+    shift = 0.5 * (a - c) / denom
     return i + shift, float(b - 0.25 * (a - c) * shift)
 
 

@@ -76,7 +76,9 @@ void FrequencyShifter::frame(double ratio) {
         double dev = phase_[k] - lastPhase_[k] - radPerBin_ * k_[k];
         dev -= kTwoPi * std::nearbyint(dev / kTwoPi);  // wrap to [-pi, pi] (numpy.round: half to even)
         trueBin_[k] = k_[k] + dev / radPerBin_;
-        lastPhase_[k] = phase_[k];
+        // A NaN/Inf input sample makes this frame's phases non-finite; don't carry that into
+        // later frames, or the output would stay NaN for the rest of the note.
+        lastPhase_[k] = std::isfinite(phase_[k]) ? phase_[k] : 0.0;
     }
 
     if (ratio == 1.0) {
@@ -103,6 +105,8 @@ void FrequencyShifter::frame(double ratio) {
             sumPhase_[k] = pyMod(sumPhase_[k] + radPerBin_ * synBin, kTwoPi);
         }
     }
+    for (size_t k = 0; k < nb; ++k)
+        if (!std::isfinite(sumPhase_[k])) sumPhase_[k] = 0.0;
 
     for (size_t k = 0; k < nb; ++k) spec_[k] = std::polar(synMag_[k], sumPhase_[k]);
     fft_.inverseReal(spec_.data(), frameBuf_.data());

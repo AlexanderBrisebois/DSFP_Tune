@@ -110,24 +110,51 @@ std::array<bool, 12> DSFPTuneProcessor::allowedPitchClasses() const {
     return dsfp::keyPitchClasses(tonic, choices[static_cast<size_t>(choice)]);
 }
 
-void DSFPTuneProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
-    const int nFft = sampleRate <= 50000.0 ? 1024 : (sampleRate <= 100000.0 ? 2048 : 4096);
-    const double fMax = std::min(1000.0, sampleRate / 4.0);
-    corrector_ = std::make_unique<dsfp::PitchCorrector>(sampleRate, nFft, 4, 256, 70.0, fMax);
-    corrector_->setParams(currentParams());
-    setLatencySamples(corrector_->latency());
-    mono_.assign(static_cast<size_t>(std::max(samplesPerBlock, 4096)), 0.0);
+void DSFPTuneProcessor::clearDisplay() {
+    displayF0.store(std::numeric_limits<float>::quiet_NaN());
     displayVoiced.store(false);
     displayTargetMidi.store(std::numeric_limits<float>::quiet_NaN());
     displayCorrection.store(0.0f);
 }
 
+void DSFPTuneProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+    dspReady.store(false);
+    corrector_.reset();
+    clearDisplay();
+    resetPending_.store(false);
+    // Below ~280 Hz the YIN range (70 Hz .. sampleRate/4) is empty; such rates are host errors.
+    if (std::isfinite(sampleRate) && sampleRate > 280.0) {
+        try {
+            const auto rs = dsfp::PitchCorrector::settingsForRate(sampleRate);
+            const double fMax = std::min(1000.0, sampleRate / rs.decimation / 4.0);
+            corrector_ = std::make_unique<dsfp::PitchCorrector>(sampleRate, rs.nFft, 4, rs.hop, 70.0, fMax, 0.1,
+                                                                1000.0, rs.decimation);
+            corrector_->setParams(currentParams());
+        } catch (const std::exception&) {
+            corrector_.reset();
+        }
+    }
+    const int latency = corrector_ ? corrector_->latency() : 0;
+    setLatencySamples(latency);
+    mono_.assign(static_cast<size_t>(juce::jlimit(4096, 65536, samplesPerBlock)), 0.0);  // bigger blocks: chunks
+    const int channels = juce::jmax(1, getTotalNumInputChannels(), getTotalNumOutputChannels());
+    dryDelay_.assign(static_cast<size_t>(channels), std::vector<float>(static_cast<size_t>(juce::jmax(1, latency)), 0.0f));
+    dryPos_ = 0;
+    dspReady.store(corrector_ != nullptr);
+}
+
 void DSFPTuneProcessor::releaseResources() {
+    // The host has stopped calling processBlock, so this is safe here.
     if (corrector_) corrector_->reset();
+    for (auto& d : dryDelay_) std::fill(d.begin(), d.end(), 0.0f);
+    dryPos_ = 0;
+    resetPending_.store(false);
+    clearDisplay();
 }
 
 void DSFPTuneProcessor::reset() {
-    if (corrector_) corrector_->reset();
+    // May be called while audio is running (e.g. on a transport jump): processBlock resets.
+    resetPending_.store(true);
 }
 
 bool DSFPTuneProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -139,30 +166,78 @@ bool DSFPTuneProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 
 void DSFPTuneProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
     juce::ignoreUnused(midi);
+    process(buffer, false);
+}
+
+void DSFPTuneProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
+    juce::ignoreUnused(midi);
+    process(buffer, true);
+}
+
+void DSFPTuneProcessor::process(juce::AudioBuffer<float>& buffer, bool bypassed) {
     juce::ScopedNoDenormals noDenormals;
 
     const int numIn = getTotalNumInputChannels();
     const int numOut = getTotalNumOutputChannels();
     const int numSamples = buffer.getNumSamples();
     for (int ch = numIn; ch < numOut; ++ch) buffer.clear(ch, 0, numSamples);
+    displayBypassed.store(bypassed);
+    displayBlockCount.fetch_add(1, std::memory_order_relaxed);
 
-    if (corrector_ == nullptr || numIn == 0 || mono_.empty()) return;
-    corrector_->setParams(currentParams());
+    if (corrector_ == nullptr || numIn == 0 || mono_.empty()) return;  // unsupported rate: dry, no latency
+
+    if (resetPending_.exchange(false)) {
+        // The dry delay line is kept: JUCE's AU wrapper resets whenever bypass is switched on,
+        // and clearing it would make the first ~23 ms of bypassed audio silent.
+        corrector_->reset();
+        clearDisplay();
+    }
+
+    dsfp::CorrectorParams params = currentParams();
+    if (bypassed) {  // keep tracking the pitch, but let go of any correction at once
+        params.amount = 0.0;
+        params.releaseMs = 0.0;
+    }
+    corrector_->setParams(params);
 
     const int chunkMax = static_cast<int>(mono_.size());
+    const int delayLen = static_cast<int>(dryDelay_.empty() ? 0 : dryDelay_[0].size());
+    const int delayChannels = juce::jmin(static_cast<int>(dryDelay_.size()), juce::jmax(numIn, numOut));
     const double inScale = 1.0 / numIn;
     for (int start = 0; start < numSamples; start += chunkMax) {
         const int n = std::min(chunkMax, numSamples - start);
-        // Mono sum of the inputs.
+        // Mono sum of the inputs. A NaN/Inf sample (a broken upstream plugin) counts as silence,
+        // or it would poison the pitch tracking and the shifter.
         for (int i = 0; i < n; ++i) {
             double s = 0.0;
-            for (int ch = 0; ch < numIn; ++ch) s += static_cast<double>(buffer.getReadPointer(ch)[start + i]);
+            for (int ch = 0; ch < numIn; ++ch) {
+                const double v = static_cast<double>(buffer.getReadPointer(ch)[start + i]);
+                s += std::isfinite(v) ? v : 0.0;
+            }
             mono_[static_cast<size_t>(i)] = s * inScale;
         }
         corrector_->process(mono_.data(), mono_.data(), n);
-        for (int ch = 0; ch < numOut; ++ch) {
-            float* dst = buffer.getWritePointer(ch) + start;
-            for (int i = 0; i < n; ++i) dst[i] = static_cast<float>(mono_[static_cast<size_t>(i)]);
+
+        // Dry delay line (all channels in step): swap each input sample for the one from `latency` ago.
+        int pos = dryPos_;
+        for (int ch = 0; ch < delayChannels; ++ch) {
+            float* io = buffer.getWritePointer(ch) + start;
+            auto& line = dryDelay_[static_cast<size_t>(ch)];
+            pos = dryPos_;
+            for (int i = 0; i < n; ++i) {
+                const float in = io[i];
+                io[i] = line[static_cast<size_t>(pos)];
+                line[static_cast<size_t>(pos)] = in;
+                if (++pos == delayLen) pos = 0;
+            }
+        }
+        dryPos_ = pos;
+
+        if (!bypassed) {
+            for (int ch = 0; ch < numOut; ++ch) {
+                float* dst = buffer.getWritePointer(ch) + start;
+                for (int i = 0; i < n; ++i) dst[i] = static_cast<float>(mono_[static_cast<size_t>(i)]);
+            }
         }
     }
 

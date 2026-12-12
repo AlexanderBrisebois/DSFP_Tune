@@ -101,7 +101,9 @@ PitchEstimate Yin::detect(const double* frame) {
         const double a = cmnd_[static_cast<size_t>(tau - 1)], b = cmnd_[static_cast<size_t>(tau)],
                      c = cmnd_[static_cast<size_t>(tau + 1)];
         const double denom = a - 2.0 * b + c;
-        if (denom > 0.0) {
+        // Only at a true local minimum (then |shift| <= 0.5). The first dip can start below tauMin,
+        // so b may sit on a slope; a parabola there can put the vertex far away (even tau <= 0).
+        if (denom > 0.0 && b <= a && b <= c) {
             const double shift = 0.5 * (a - c) / denom;
             tauExact = tau + shift;
             aper = b - 0.25 * (a - c) * shift;

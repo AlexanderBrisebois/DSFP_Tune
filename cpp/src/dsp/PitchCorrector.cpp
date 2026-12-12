@@ -80,18 +80,70 @@ int NoteSnapper::update(double midi) {
 }
 
 // ---------------------------------------------------------------------------
+// LowPass4
+// ---------------------------------------------------------------------------
+void LowPass4::design(double sampleRate, double cutoff) {
+    // RBJ cookbook low-pass sections with the Butterworth Qs for 4th order.
+    const double qs[2] = {0.54119610014619701, 1.3065629648763764};
+    const double w0 = 2.0 * 3.14159265358979323846 * cutoff / sampleRate;
+    const double cw = std::cos(w0), sw = std::sin(w0);
+    for (size_t i = 0; i < 2; ++i) {
+        const double alpha = sw / (2.0 * qs[i]);
+        const double a0 = 1.0 + alpha;
+        auto& b = s_[i];
+        b.b0 = (1.0 - cw) / 2.0 / a0;
+        b.b1 = (1.0 - cw) / a0;
+        b.b2 = b.b0;
+        b.a1 = -2.0 * cw / a0;
+        b.a2 = (1.0 - alpha) / a0;
+    }
+    reset();
+}
+
+double LowPass4::process(double x) {
+    for (auto& b : s_) {  // transposed direct form II
+        const double y = b.b0 * x + b.z1;
+        b.z1 = b.b1 * x - b.a1 * y + b.z2;
+        b.z2 = b.b2 * x - b.a2 * y;
+        x = y;
+    }
+    return x;
+}
+
+void LowPass4::reset() {
+    for (auto& b : s_) b.z1 = b.z2 = 0.0;
+}
+
+// ---------------------------------------------------------------------------
 // PitchCorrector
 // ---------------------------------------------------------------------------
+namespace {
+int checkedDecimation(int decimation, int hop) {
+    if (decimation < 1 || hop < 1 || hop % decimation != 0)
+        throw std::invalid_argument("decimation must be >= 1 and divide the pitch hop");
+    return decimation;
+}
+}  // namespace
+
+PitchCorrector::RateSettings PitchCorrector::settingsForRate(double sampleRate) {
+    int d = 1;
+    while (sampleRate / (2 * d) >= 44100.0 && d < 64) d *= 2;
+    return {d, 1024 * d, 256 * d};
+}
+
 PitchCorrector::PitchCorrector(double sampleRate, int nFft, int overlap, int hop, double fMin, double fMax,
-                               double threshold, double maxNoteWindowMs)
+                               double threshold, double maxNoteWindowMs, int decimation)
     : sampleRate_(sampleRate),
       hop_(hop),
-      yin_(sampleRate, hop, fMin, std::min(fMax, sampleRate / 4.0), threshold),
+      decimation_(checkedDecimation(decimation, hop)),
+      yin_(sampleRate / decimation, hop / decimation, fMin, std::min(fMax, sampleRate / decimation / 4.0), threshold),
       pitchHold_(sampleRate, hop),
       shifter_(nFft, overlap),
       dt_(hop / sampleRate) {
     if (shifter_.hop() % hop_ != 0)
         throw std::invalid_argument("the shifter hop (nFft/overlap) must be a multiple of the pitch hop");
+    // Pass the voice (YIN needs the harmonics too), stop what would alias: cutoff at 40% of the YIN rate.
+    if (decimation_ > 1) antiAlias_.design(sampleRate, 0.4 * sampleRate / decimation_);
     recentCap_ = std::max(1, static_cast<int>(std::nearbyint(maxNoteWindowMs / 1000.0 / dt_)));
     recent_.assign(static_cast<size_t>(recentCap_), 0.0);
     sortScratch_.assign(static_cast<size_t>(recentCap_), 0.0);
@@ -119,6 +171,9 @@ void PitchCorrector::setParams(const CorrectorParams& p) {
 }
 
 void PitchCorrector::reset() {
+    antiAlias_.reset();
+    decimCount_ = 0;
+    hopSumSq_ = 0.0;
     yin_.reset();
     pitchHold_.reset();
     shifter_.reset();
@@ -144,7 +199,8 @@ double PitchCorrector::medianRecent() {
 
 void PitchCorrector::update(const PitchEstimate& est) {
     double desired, target;
-    if (est.voiced) {
+    // Defensive: a pitch that can't be a note (<= 0, NaN, Inf) counts as no pitch.
+    if (est.voiced && est.f0 > 0.0 && std::isfinite(est.f0)) {
         const double midi = 69.0 + 12.0 * std::log2(est.f0 / params_.a4);
         if (snapper_.hasCurrent() && std::abs(midi - snapper_.current()) > params_.noteJump) {
             recentHead_ = recentCount_ = 0;  // a real note change: decide on the new pitch right away
@@ -180,6 +236,7 @@ void PitchCorrector::update(const PitchEstimate& est) {
     desired_ = desired;
     const double alpha = desired != 0.0 ? alphaAttack_ : alphaRelease_;  // attack toward a note, release to none
     correction_ += alpha * (desired - correction_);
+    if (!std::isfinite(correction_)) correction_ = 0.0;  // never let a bad value stick
     if (desired == 0.0 && std::abs(correction_) < 0.005) correction_ = 0.0;  // < 0.5 cent: bypass exactly
     ratio_ = std::pow(2.0, correction_ / 12.0);
 
@@ -194,7 +251,23 @@ void PitchCorrector::update(const PitchEstimate& est) {
 
 double PitchCorrector::processSample(double x) {
     PitchEstimate est;
-    if (yin_.push(x, est)) update(pitchHold_.update(est, yin_.lastHopRms()));  // sets the ratio for the frame ending here
+    if (decimation_ == 1) {
+        if (yin_.push(x, est)) update(pitchHold_.update(est, yin_.lastHopRms()));  // sets the ratio for the frame ending here
+    } else {
+        // Every decimation_-th filtered sample goes to YIN, so estimates still land at the end of each hop.
+        // The pitch hold's level check uses the full-rate input (the filter removes some of the
+        // energy of broadband noise, which would end holds early).
+        hopSumSq_ += x * x;
+        const double lp = antiAlias_.process(std::isfinite(x) ? x : 0.0);  // a NaN would stick in the filter
+        if (++decimCount_ == decimation_) {
+            decimCount_ = 0;
+            if (yin_.push(lp, est)) {
+                const double rms = std::sqrt(hopSumSq_ / hop_);
+                hopSumSq_ = 0.0;
+                update(pitchHold_.update(est, rms));
+            }
+        }
+    }
     return shifter_.processSample(x, ratio_);
 }
 

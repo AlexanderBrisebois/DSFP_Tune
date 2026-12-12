@@ -1,10 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
 
+# Must be set before project() to take effect on the first configure.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+
 project(DSFPTune VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
@@ -58,9 +60,9 @@ juce_add_plugin(DSFPTune
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE  # typing values into the knobs' text boxes
     AU_MAIN_TYPE kAudioUnitType_Effect
-    VST3_CATEGORIES Fx Pitch
+    VST3_CATEGORIES Fx "Pitch Shift"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "DSFP Tune uses the microphone to pitch-correct your voice."
     COPY_PLUGIN_AFTER_BUILD ${DSFP_INSTALL_PLUGIN})

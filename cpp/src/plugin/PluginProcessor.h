@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -24,7 +25,11 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    // Host bypass: the dry input, delayed by the reported latency so nothing jumps in time. The
+    // corrector keeps listening (without correcting), so un-bypassing doesn't start from cold.
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
+    using AudioProcessor::processBlockBypassed;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -53,10 +58,18 @@ public:
     std::atomic<bool> displayVoiced{false};
     std::atomic<float> displayTargetMidi{0.0f};  // NaN when not correcting
     std::atomic<float> displayCorrection{0.0f};  // semitones
+    std::atomic<bool> displayBypassed{false};
+    // Bumped by every processed block; the editor blanks the readout when it stops changing
+    // (transport stopped, plugin not being run).
+    std::atomic<uint32_t> displayBlockCount{0};
+    // False when prepareToPlay couldn't set up the DSP (unsupported sample rate): audio passes through.
+    std::atomic<bool> dspReady{false};
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     dsfp::CorrectorParams currentParams() const;
+    void process(juce::AudioBuffer<float>&, bool bypassed);
+    void clearDisplay();
 
     juce::AudioProcessorValueTreeState apvts_;
     std::atomic<float>* mode_ = nullptr;
@@ -74,6 +87,12 @@ private:
 
     std::unique_ptr<dsfp::PitchCorrector> corrector_;
     std::vector<double> mono_;
+    // Dry input of each channel, delayed by the latency (for bypass). Always fed, so switching
+    // bypass on mid-note plays the right audio straight away.
+    std::vector<std::vector<float>> dryDelay_;
+    int dryPos_ = 0;
+    // reset() can come from any thread; the audio thread does the actual reset.
+    std::atomic<bool> resetPending_{false};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DSFPTuneProcessor)
 };

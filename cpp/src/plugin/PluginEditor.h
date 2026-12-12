@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -53,6 +54,9 @@ private:
     const juce::String dash_ = juce::String::fromUTF8("\xe2\x80\x93");
     juce::String detectedText_ = dash_, detectedSub_ = "no pitch", targetText_ = dash_, shiftText_;
     bool inKeyColour_ = true;
+    // Readout goes blank when no audio block has run for ~300 ms (the last note would stay up).
+    uint32_t lastBlockCount_ = 0;
+    int idleTicks_ = 0;
     juce::Rectangle<int> readoutArea_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DSFPTuneEditor)

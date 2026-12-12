@@ -1,5 +1,6 @@
 #include "plugin/PluginEditor.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -174,12 +175,19 @@ void DSFPTuneEditor::timerCallback() {
     tonic_.label.setAlpha(keyMode ? 1.0f : 0.45f);
     scale_.label.setAlpha(keyMode ? 1.0f : 0.45f);
 
-    const bool voiced = processor_.displayVoiced.load();
+    const uint32_t blocks = processor_.displayBlockCount.load();
+    idleTicks_ = blocks != lastBlockCount_ ? 0 : std::min(idleTicks_ + 1, 1000);
+    lastBlockCount_ = blocks;
+    const bool live = idleTicks_ < 10;  // timer runs at 30 Hz: ~300 ms without audio
+
+    const bool voiced = live && processor_.displayVoiced.load();
     const double f0 = static_cast<double>(processor_.displayF0.load());
     const double target = static_cast<double>(processor_.displayTargetMidi.load());
     const double corr = static_cast<double>(processor_.displayCorrection.load());
+    const bool bypassed = processor_.displayBypassed.load();
 
-    juce::String det = dash_, sub = "no pitch", tgt = dash_, shift;
+    juce::String det = dash_, sub = live ? "no pitch" : "no audio", tgt = dash_, shift;
+    if (!processor_.dspReady.load()) sub = "sample rate not supported";
     bool inKey = true;
     if (voiced && std::isfinite(f0) && f0 > 0.0) {
         const double midi = 69.0 + 12.0 * std::log2(f0 / 440.0);
@@ -188,7 +196,9 @@ void DSFPTuneEditor::timerCallback() {
         sub = juce::String(f0, 1) + " Hz";
         // Like the dashboard: is the nearest note in the key? (Always, in "Nearest note" mode.)
         inKey = processor_.allowedPitchClasses()[static_cast<size_t>(((nearest % 12) + 12) % 12)];
-        if (std::isfinite(target)) {
+        if (bypassed) {
+            shift = "bypassed";
+        } else if (std::isfinite(target)) {
             const int t = static_cast<int>(std::lround(target));
             tgt = noteName(t);
             shift = "shift " + centsText(100.0 * corr);
